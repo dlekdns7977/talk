@@ -6,7 +6,8 @@
   python ai.py memory --out p.json                 # 기억 지금 바로 다시 정리
   python ai.py apply  p.json                       # 만든 결과를 최신 data/chat.json 에 덧붙임 (두 번 해도 같음)
 
-필요한 Secret: GEMINI_API_KEY (서브 키 GEMINI_API_KEY_2 ~ _4 는 있으면 한도 찰 때 차례로), VAULT_KEY
+필요한 Secret: VERTEX_API_KEY (Vertex AI · 서브 키 VERTEX_API_KEY_2) 또는 GEMINI_API_KEY (서브 키 _2 ~ _4), VAULT_KEY
+  둘 다 있으면 Vertex AI 를 먼저 쓰고, 한도가 차거나 안 되면 Gemini API 키로 넘어감
 공개 저장소의 Actions 기록은 누구나 볼 수 있으니 대화 내용은 절대 print 하지 않음.
 """
 import argparse
@@ -190,7 +191,11 @@ def system_prompt(cfg):
 
 
 # ---------------------------------------------------------------- Gemini 호출 (모델 차례로 · 키 차례로)
-KEY_NAMES = ['GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'GEMINI_API_KEY_4']
+KEY_NAMES = ['VERTEX_API_KEY', 'VERTEX_API_KEY_2', 'GEMINI_API_KEY', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'GEMINI_API_KEY_4']
+URLS = {   # Vertex AI (API 키 방식, global) · Gemini API
+    'vertex': 'https://aiplatform.googleapis.com/v1/publishers/google/models/{}:generateContent',
+    'gemini': 'https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent',
+}
 SAFETY = [{'category': c, 'threshold': 'BLOCK_ONLY_HIGH'} for c in (
     'HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_DANGEROUS_CONTENT', 'HARM_CATEGORY_SEXUALLY_EXPLICIT')]
 SPENT = set()
@@ -201,10 +206,10 @@ def api_keys():
     out = []
     for n in KEY_NAMES:
         k = os.environ.get(n, '').strip()
-        if k and k not in [x for _, x in out]:
-            out.append((n, k))
+        if k and k not in [x for _, x, _ in out]:
+            out.append((n, k, 'vertex' if n.startswith('VERTEX') else 'gemini'))
     if not out:
-        sys.exit('GEMINI_API_KEY 가 없어요. 저장소 Settings → Secrets and variables → Actions 에 넣어 주세요.')
+        sys.exit('VERTEX_API_KEY (또는 GEMINI_API_KEY) 가 없어요. 저장소 Settings → Secrets and variables → Actions 에 넣어 주세요.')
     return out
 
 
@@ -222,17 +227,20 @@ def gemini(model_list, system, prompt, max_tokens=4096, temperature=0.95, think_
     errors = []
     for model in model_list:
         skip = False
+        if re.search(r'[\s/]', model):
+            errors.append(f'{model}: 모델 이름에 띄어쓰기나 / 가 있어요. 화면에 보이는 이름 말고 모델 ID(예: gemini-3.7-flash)를 넣어 주세요')
+            continue
         body['generationConfig'].pop('thinkingConfig', None)
         if think_level != 'off' and model not in NO_THINK:
             body['generationConfig']['thinkingConfig'] = {'thinkingLevel': think_level}
-        for name, key in keys:
+        for name, key, kind in keys:
             if skip:
                 break
             if (name, model) in SPENT:
                 continue
             for attempt in range(3):
                 req = urllib.request.Request(
-                    f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+                    URLS[kind].format(model),
                     data=json.dumps(body).encode(), method='POST',
                     headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
                 try:

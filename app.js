@@ -738,7 +738,7 @@
         h += '<div class="card" id="sec-prompt"><h2>프롬프트</h2><p class="desc"><code>{ai}</code> <code>{user}</code>라고 쓰면 이름으로 바뀌어요. <code>{user}이(가)</code>처럼 쓰면 조사도 맞춰져요.</p>' +
             PROMPTS.map(function (p) { return F('prompt.' + p[0], 'area', p[1], p[2], { ph: p[3], rows: p[4], big: p[5], count: true }); }).join('') + '</div>';
 
-        h += '<div class="card" id="sec-ai"><h2>AI</h2><p class="desc">모델 이름은 Google AI Studio의 모델 목록에서 복사해 넣으세요. 한 줄에 하나, 위에서부터 시도해요.</p>' +
+        h += '<div class="card" id="sec-ai"><h2>AI</h2><p class="desc">모델 ID(예: gemini-3.7-flash)를 한 줄에 하나씩 넣으세요. 화면용 이름(띄어쓰기 있는 것) 말고 ID예요. 위에서부터 시도해요.</p>' +
             F('models.main', 'lines', '편지용 모델', '', { rows: 2, ph: '모델 이름' }) +
             F('models.light', 'lines', '메시지용 모델', '메시지·답글·기억 정리에 써요', { rows: 2, ph: '모델 이름' }) +
             '<div class="grid2">' + F('think.chat', 'think', '생각 단계 · 메시지', '') + F('think.letter', 'think', '생각 단계 · 편지', '') + '</div>' +
