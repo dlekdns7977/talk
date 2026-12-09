@@ -1,5 +1,7 @@
 # AI 캐릭터 답장 · 편지 · 답글 · 기억 정리 — 사이트에서 버튼/메시지 보낼 때 실행됨
 # 필요한 Secret (저장소 Settings → Secrets and variables → Actions → New repository secret)
+#   GCP_WIF_PROVIDER    : (Vertex AI 키 없이 로그인) Workload Identity 제공자 경로 — Cloud Shell 명령 결과
+#   GCP_SERVICE_ACCOUNT : (Vertex AI 키 없이 로그인) 서비스 계정 이메일 — Cloud Shell 명령 결과
 #   VERTEX_SA_JSON      : Vertex AI 서비스 계정 키 (JSON 파일 내용 통째로) — 있으면 가장 먼저 씀
 #   VERTEX_API_KEY      : Google Cloud(Vertex AI) API 키
 #   VERTEX_API_KEY_2    : (있으면) Vertex AI 서브 키
@@ -30,6 +32,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write     # Vertex AI 에 키 없이 로그인할 때 GitHub 가 "이 저장소"임을 증명하는 데 씀
 
 # 한 번에 하나씩 (메시지 여러 번 보내도 차례로)
 concurrency:
@@ -49,17 +52,33 @@ jobs:
       GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
       GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
       VAULT_KEY: ${{ secrets.VAULT_KEY }}
+      GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       MODE: ${{ inputs.mode }}
       DAY: ${{ inputs.date }}
       FORCE: ${{ inputs.force }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Vertex AI 로그인 (키 없이 · 1시간짜리 출입증)
+        id: gcp
+        if: env.GCP_WIF_PROVIDER != '' && env.GCP_SERVICE_ACCOUNT != ''
+        continue-on-error: true          # 안 되면 다음 키(Gemini 등)로
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install -q cryptography
 
       - name: 만들기
+        env:
+          VERTEX_ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          VERTEX_PROJECT: ${{ steps.gcp.outputs.project_id }}
         run: |
           args=("$MODE" --out "$RUNNER_TEMP/patch.json")
           [ -n "$DAY" ] && args+=(--date "$DAY")

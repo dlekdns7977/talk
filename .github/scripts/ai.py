@@ -7,6 +7,7 @@
   python ai.py apply  p.json                       # 만든 결과를 최신 data/chat.json 에 덧붙임 (두 번 해도 같음)
 
 필요한 Secret: VAULT_KEY 와, 아래 중 하나 이상 (있는 것을 이 순서로 씀 · 한도가 차거나 안 되면 다음으로)
+  GCP_WIF_PROVIDER + GCP_SERVICE_ACCOUNT : Vertex AI 키 없이 로그인 (워크플로가 VERTEX_ACCESS_TOKEN 을 만들어 줌)
   VERTEX_SA_JSON  : Vertex AI 서비스 계정 키 (JSON 파일 내용 통째로)
   VERTEX_API_KEY  : Vertex AI API 키 (서브 키 VERTEX_API_KEY_2)
   GEMINI_API_KEY  : Google AI Studio 키 (서브 키 _2 ~ _4)
@@ -234,6 +235,9 @@ NO_THINK = set()
 
 def api_keys():
     out = []
+    tok = os.environ.get('VERTEX_ACCESS_TOKEN', '').strip()
+    if tok and os.environ.get('VERTEX_PROJECT', '').strip():
+        out.append(('Vertex AI (키 없이 로그인)', tok, 'vertex_token'))
     sa = os.environ.get('VERTEX_SA_JSON', '').strip()
     if sa:
         out.append(('VERTEX_SA_JSON', sa, 'vertex_sa'))
@@ -284,6 +288,8 @@ def gemini(model_list, system, prompt, max_tokens=4096, temperature=0.95, think_
                         SPENT.add((name, model))
                         break
                     url, auth = SA_URL.format(proj, model), {'Authorization': 'Bearer ' + tok}
+                elif kind == 'vertex_token':
+                    url, auth = SA_URL.format(os.environ['VERTEX_PROJECT'].strip(), model), {'Authorization': 'Bearer ' + key}
                 else:
                     url, auth = URLS[kind].format(model), {'x-goog-api-key': key}
                 req = urllib.request.Request(
