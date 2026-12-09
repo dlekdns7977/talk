@@ -4,6 +4,7 @@
    - 모든 data/ 파일은 "ENC1." + base64(iv 12바이트 + AES-256-GCM 암호문) 한 줄 글자
      (.github/scripts/ai.py 와 같은 방식 — 둘 중 하나만 바꾸면 안 됨)
    - 이 기기에 저장: GitHub 토큰(localStorage 'gh_token'), 열쇠(localStorage 'vault_key')
+     (로그인 유지를 끄면 memoryOnly(true) 로 메모리에만 둠. 비밀번호로 잠근 사본은 app.js 가 'lock_v1' 에 저장)
    ========================================================================== */
 (function (g) {
     'use strict';
@@ -23,7 +24,15 @@
     var te = new TextEncoder(), td = new TextDecoder();
 
     // ---------------------------------------------------------------- 기기에 저장하는 값
+    // memoryOnly(true) 이면 토큰·열쇠를 브라우저에 저장하지 않고 이 화면의 메모리에만 둠 (비밀번호 잠금 · 로그인 유지 안 함)
+    var memMode = false, mem = {};
+    function memoryOnly(on) { memMode = !!on; if (!on) mem = {}; }
     function ls(k, v) {
+        if (memMode) {
+            if (v === undefined) return mem[k] || '';
+            if (v) mem[k] = v; else delete mem[k];
+            return '';
+        }
         try {
             if (v === undefined) return localStorage.getItem(k) || '';
             if (v) localStorage.setItem(k, v); else localStorage.removeItem(k);
@@ -191,7 +200,7 @@
 
     g.Core = {
         repo: function () { return OWNER + '/' + REPO; },
-        token: token, keyText: keyText, newKey: newKey,
+        token: token, keyText: keyText, newKey: newKey, memoryOnly: memoryOnly,
         seal: seal, unseal: unseal, b64: b64, unb64: unb64,
         api: api, readJSON: readJSON, modifyJSON: modifyJSON,
         uploadImage: uploadImage, imageURL: imageURL,

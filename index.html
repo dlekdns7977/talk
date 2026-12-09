@@ -101,6 +101,23 @@
   </div>
 </section>
 
+<!-- ============================== 비밀번호 잠금 ============================== -->
+<section id="lock" hidden>
+  <div class="setup-box">
+    <div class="lock-icon">🔒</div>
+    <h1 id="lk-title">잠겨 있어요</h1>
+    <p class="hint" id="lk-hint">비밀번호를 넣으면 열려요.</p>
+    <div class="step">
+      <input id="lk-pw" type="password" autocomplete="current-password" placeholder="비밀번호">
+      <input id="lk-pw2" type="password" autocomplete="new-password" placeholder="비밀번호 한 번 더" hidden>
+      <label class="check"><input type="checkbox" id="lk-remember" checked> 이 브라우저에서 로그인 유지 (다음부터 비밀번호 없이 열기)</label>
+      <button type="button" class="btn primary wide" id="lk-ok">열기</button>
+      <p class="err" id="lk-err"></p>
+      <button type="button" class="linkbtn" id="lk-forgot">비밀번호를 잊었어요</button>
+    </div>
+  </div>
+</section>
+
 <!-- ============================== 겹쳐 뜨는 것들 ============================== -->
 <div id="sheet" class="overlay sheet" hidden></div>
 <div id="modal" class="overlay center" hidden></div>

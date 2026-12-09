@@ -32,6 +32,7 @@
         memBusy: false, memDirty: false,
         dirty: {}, newPhoto: null, avatarURL: '',
         newKey: '',
+        remember: false, lockKey: null, lockSalt: null, lockMode: 'unlock',
         theme: null, themeSig: ''
     };
 
@@ -107,7 +108,8 @@
             var hasInput = typeof o.input === 'string';
             m.innerHTML = '<div class="modal-box">' + (o.title ? '<h3>' + esc(o.title) + '</h3>' : '') +
                 (o.text ? '<p>' + esc(o.text) + '</p>' : '') +
-                (hasInput ? '<textarea class="field" id="modal-input"></textarea>' : '') +
+                (hasInput ? (o.password ? '<input type="password" class="field" id="modal-input" autocomplete="current-password" style="margin-top:10px">'
+                    : '<textarea class="field" id="modal-input"></textarea>') : '') +
                 '<div class="modal-btns"><button type="button" class="btn" data-v="0">' + esc(o.cancel || '취소') + '</button>' +
                 '<button type="button" class="btn ' + (o.danger ? 'danger' : 'primary') + '" data-v="1">' + esc(o.ok || '확인') + '</button></div></div>';
             m.hidden = false;
@@ -258,7 +260,7 @@
     function themeCache(v) {
         try {
             if (v === undefined) return localStorage.getItem('theme_cache') || '';
-            if (v) localStorage.setItem('theme_cache', v); else localStorage.removeItem('theme_cache');
+            if (v && S.remember) localStorage.setItem('theme_cache', v); else localStorage.removeItem('theme_cache');
         } catch (e) {}
         return '';
     }
@@ -761,12 +763,19 @@
             '<a class="btn sm" id="dv-actions" target="_blank" rel="noopener">Actions 기록 열기</a></div>' +
             '<div class="f"><label>GitHub 토큰</label><div class="d" id="dv-token"></div>' +
             '<input type="password" id="dv-token-in" class="field" placeholder="새 토큰 붙여넣기" autocomplete="off" spellcheck="false">' +
-            '<div class="row-btns"><button type="button" class="btn sm" id="dv-token-ok">토큰 바꾸기</button><button type="button" class="btn sm danger" id="dv-token-del">토큰 지우기</button></div></div>' +
+            '<div class="row-btns"><button type="button" class="btn sm" id="dv-token-ok">토큰 바꾸기</button></div></div>' +
             '<div class="f"><label>열쇠</label><div class="d">잃어버리면 대화를 못 열어요. 다른 기기에도 같은 열쇠를 넣어요.</div>' +
             '<code class="keybox" id="dv-key"></code>' +
             '<div class="row-btns"><button type="button" class="btn sm" id="dv-key-show">보기</button><button type="button" class="btn sm" id="dv-key-copy">복사</button></div>' +
             '<input type="password" id="dv-key-in" class="field" placeholder="다른 열쇠 붙여넣기" autocomplete="off" spellcheck="false" style="margin-top:10px">' +
-            '<div class="row-btns"><button type="button" class="btn sm" id="dv-key-ok">열쇠 바꾸기</button></div></div></div>';
+            '<div class="row-btns"><button type="button" class="btn sm" id="dv-key-ok">열쇠 바꾸기</button></div></div>' +
+            '<div class="f"><label>비밀번호 잠금</label><div class="d" id="dv-lock"></div>' +
+            '<div class="row-btns"><button type="button" class="btn sm" id="dv-remember"></button><button type="button" class="btn sm" id="dv-logout">로그아웃</button></div>' +
+            '<input type="password" id="dv-pw1" class="field" placeholder="새 비밀번호 (6자 이상)" autocomplete="new-password" style="margin-top:10px">' +
+            '<input type="password" id="dv-pw2" class="field" placeholder="새 비밀번호 한 번 더" autocomplete="new-password" style="margin-top:8px">' +
+            '<div class="row-btns"><button type="button" class="btn sm" id="dv-pw-ok">비밀번호 바꾸기</button></div></div>' +
+            '<div class="f"><label>이 기기에서 모두 지우기</label><div class="d">토큰·열쇠·비밀번호·테마를 이 브라우저에서 지워요. 저장소의 대화는 그대로예요. 다시 쓰려면 토큰과 열쇠를 새로 넣어요.</div>' +
+            '<div class="row-btns"><button type="button" class="btn sm danger" id="dv-wipe">모두 지우기</button></div></div></div>';
 
         $('#settings-body').innerHTML = h;
     }
@@ -941,14 +950,20 @@
         k.dataset.shown = '';
         k.textContent = Core.keyText() ? '••••••••••••••••••••' : '없음';
         $('#dv-key-show').textContent = '보기';
+        $('#dv-lock').textContent = S.remember
+            ? '이 브라우저는 로그인 유지 중이에요. 비밀번호 없이 열려요.'
+            : '사이트를 새로 열 때마다 비밀번호를 물어요.';
+        $('#dv-remember').textContent = S.remember ? '로그인 유지 끄기' : '로그인 유지 켜기';
     }
     async function changeToken() {
         var inp = $('#dv-token-in'), v = inp.value.trim();
         if (!v) return;
         var old = Core.token();
         Core.token(v);
-        try { await Core.api(''); inp.value = ''; renderDevice(); toast('토큰을 바꿨어요'); }
-        catch (e) { Core.token(old); toast(e.status === 401 ? '토큰이 맞지 않아요' : '이 토큰으로 저장소를 열지 못했어요', 3000); }
+        try { await Core.api(''); }
+        catch (e) { Core.token(old); toast(e.status === 401 ? '토큰이 맞지 않아요' : '이 토큰으로 저장소를 열지 못했어요', 3000); return; }
+        if (!(await resealLock())) { Core.token(old); return; }
+        inp.value = ''; renderDevice(); toast('토큰을 바꿨어요');
     }
     async function changeKey() {
         var inp = $('#dv-key-in'), v = inp.value.replace(/\s+/g, '');
@@ -958,12 +973,119 @@
         Core.keyText(v);
         try {
             await Core.readJSON(CONFIG, null);
+            if (!(await resealLock())) { Core.keyText(old); return; }
             inp.value = ''; renderDevice(); toast('열쇠를 바꿨어요');
             loadAll();
         } catch (e) {
             Core.keyText(old);
             toast(e.code === 'badkey' ? '이 열쇠로는 열리지 않아요' : ((e && e.message) || '확인하지 못했어요'), 3000);
         }
+    }
+
+    // ---------------------------------------------------------------- 비밀번호 잠금
+    //   'lock_v1' = 비밀번호로 잠근 { 토큰, 열쇠 } (PBKDF2-SHA256 60만 번 → AES-256-GCM). 이 브라우저에만 있고 저장소엔 안 올라감
+    //   로그인 유지 켜짐: 토큰·열쇠를 브라우저에 그대로 둬서 비밀번호 없이 열림 / 꺼짐: 메모리에만 (새로 열면 비밀번호)
+    var LOCK = 'lock_v1', ITER = 600000;
+    function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+    function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
+    async function pwKey(pw, salt, iter) {
+        var base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+        return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salt, iterations: iter || ITER, hash: 'SHA-256' }, base,
+            { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    }
+    async function sealLock(key, salt) {
+        var iv = crypto.getRandomValues(new Uint8Array(12));
+        var data = new TextEncoder().encode(JSON.stringify({ t: Core.token(), k: Core.keyText() }));
+        var ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, data));
+        lsSet(LOCK, JSON.stringify({ v: 1, iter: ITER, salt: Core.b64(salt), iv: Core.b64(iv), ct: Core.b64(ct) }));
+    }
+    async function openLock(pw) {           // 틀리면 에러
+        var L = JSON.parse(lsGet(LOCK));
+        var salt = Core.unb64(L.salt), key = await pwKey(pw, salt, L.iter);
+        var pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: Core.unb64(L.iv) }, key, Core.unb64(L.ct));
+        S.lockKey = key; S.lockSalt = salt;
+        return JSON.parse(new TextDecoder().decode(pt));
+    }
+    async function newLock(pw) {
+        var salt = crypto.getRandomValues(new Uint8Array(16));
+        var key = await pwKey(pw, salt);
+        await sealLock(key, salt);
+        S.lockKey = key; S.lockSalt = salt;
+    }
+    async function resealLock() {           // 토큰·열쇠가 바뀌면 잠금 사본도 새로
+        if (!lsGet(LOCK)) return true;
+        if (!S.lockKey) {
+            var pw = await modal({ title: '비밀번호 확인', text: '바뀐 내용을 잠그려면 이 사이트 비밀번호가 필요해요.', input: '', password: true, ok: '확인' });
+            if (pw === null) return false;
+            var keep = { t: Core.token(), k: Core.keyText() };
+            try { await openLock(pw); } catch (e) { toast('비밀번호가 맞지 않아요', 3000); return false; }
+            Core.token(keep.t); Core.keyText(keep.k);
+        }
+        await sealLock(S.lockKey, S.lockSalt);
+        return true;
+    }
+    function setRemember(on) {              // 로그인 유지 켜기/끄기
+        var t = Core.token(), k = Core.keyText();
+        Core.memoryOnly(false);
+        if (on) { Core.token(t); Core.keyText(k); }
+        else {
+            Core.token(''); Core.keyText(''); lsSet('theme_cache', '');
+            Core.memoryOnly(true); Core.token(t); Core.keyText(k);
+        }
+        S.remember = !!on;
+        if (on && S.theme) themeCache(JSON.stringify(S.theme));
+    }
+    function wipeDevice() {
+        Core.memoryOnly(false);
+        Core.token(''); Core.keyText('');
+        ['theme_cache', LOCK].forEach(function (k) { lsSet(k, ''); });
+        Core.memoryOnly(true);
+        S.remember = false; S.lockKey = null; S.lockSalt = null;
+    }
+    function lockShow(mode) {
+        S.lockMode = mode;
+        $('#app').hidden = true; $('#setup').hidden = true; $('#lock').hidden = false;
+        var create = mode === 'create';
+        $('#lk-title').textContent = create ? '비밀번호 정하기' : '잠겨 있어요';
+        $('#lk-hint').textContent = create
+            ? '이 사이트를 열 때 쓸 비밀번호를 정해요. 이 브라우저에만 저장돼요. (6자 이상, 길수록 안전해요)'
+            : '비밀번호를 넣으면 열려요.';
+        $('#lk-pw2').hidden = !create;
+        $('#lk-pw').autocomplete = create ? 'new-password' : 'current-password';
+        $('#lk-ok').textContent = create ? '정하고 시작하기' : '열기';
+        $('#lk-forgot').hidden = create;
+        $('#lk-err').textContent = '';
+        $('#lk-pw').value = ''; $('#lk-pw2').value = '';
+        setTimeout(function () { $('#lk-pw').focus(); }, 50);
+    }
+    async function lockSubmit() {
+        var pw = $('#lk-pw').value, err = $('#lk-err'), btn = $('#lk-ok'), remember = $('#lk-remember').checked;
+        err.textContent = '';
+        if (!pw) { err.textContent = '비밀번호를 넣어 주세요.'; return; }
+        btn.disabled = true; var label = btn.textContent; btn.textContent = '확인 중…';
+        try {
+            if (S.lockMode === 'create') {
+                if (pw.length < 6) throw new Error('6자 이상으로 정해 주세요.');
+                if (pw !== $('#lk-pw2').value) throw new Error('두 비밀번호가 달라요.');
+                await newLock(pw);
+            } else {
+                var d;
+                try { d = await openLock(pw); } catch (e) { throw new Error('비밀번호가 맞지 않아요.'); }
+                Core.memoryOnly(true); Core.token(d.t); Core.keyText(d.k);
+            }
+            setRemember(remember);
+            enterApp();
+        } catch (e) { err.textContent = e.message; }
+        btn.disabled = false; btn.textContent = label;
+    }
+    function enterApp() {
+        $('#lock').hidden = true; $('#setup').hidden = true;
+        $('#lk-pw').value = ''; $('#lk-pw2').value = '';
+        appShow();
+        if (S.remember) { try { var c = themeCache(); if (c) applyTheme(JSON.parse(c)); } catch (e) {} }
+        show('chat');
+        renderThemeInfo();
+        loadAll();
     }
 
     // ---------------------------------------------------------------- 탭
@@ -980,7 +1102,7 @@
     // ---------------------------------------------------------------- 처음 설정 (마법사)
     function appShow() { $('#setup').hidden = true; $('#app').hidden = false; }
     async function setupShow() {
-        $('#app').hidden = true; $('#setup').hidden = false;
+        $('#app').hidden = true; $('#lock').hidden = true; $('#setup').hidden = false;
         $('#su-token-err').textContent = ''; $('#su-key-err').textContent = '';
         if (!Core.token()) { $('#st-token').hidden = false; $('#st-key').hidden = true; return; }
         await setupKeyStep();
@@ -1015,7 +1137,7 @@
             $('#su-new').hidden = !isNew; $('#su-old').hidden = isNew;
         } catch (e) { err.textContent = e.message || '확인하지 못했어요'; }
     }
-    function finishSetup() { appShow(); show('chat'); loadAll(); }
+    function finishSetup() { $('#setup').hidden = true; lockShow('create'); }
 
     // ---------------------------------------------------------------- 연결
     function bind() {
@@ -1120,8 +1242,27 @@
             else if (id === 'mem-run') runMemory();
             else if (id === 'arc-open') openArchive();
             else if (id === 'dv-token-ok') changeToken();
-            else if (id === 'dv-token-del') {
-                ask('이 기기에서 토큰을 지울까요?\n다시 쓰려면 토큰을 새로 넣어야 해요.', '지우기', true).then(function (y) { if (y) { Core.token(''); setupShow(); } });
+            else if (id === 'dv-remember') {
+                setRemember(!S.remember); renderDevice();
+                toast(S.remember ? '이 브라우저에서 로그인을 유지해요' : '다음에 열 때부터 비밀번호를 물어요');
+            }
+            else if (id === 'dv-logout') {
+                ask('로그아웃할까요?\n다음에 열 때 비밀번호가 필요해요.', '로그아웃').then(function (y) {
+                    if (!y) return;
+                    setRemember(false); location.reload();
+                });
+            }
+            else if (id === 'dv-pw-ok') {
+                var a = $('#dv-pw1').value, b2 = $('#dv-pw2').value;
+                if (a.length < 6) { toast('6자 이상으로 정해 주세요'); return; }
+                if (a !== b2) { toast('두 비밀번호가 달라요'); return; }
+                newLock(a).then(function () { $('#dv-pw1').value = ''; $('#dv-pw2').value = ''; toast('비밀번호를 바꿨어요'); });
+            }
+            else if (id === 'dv-wipe') {
+                ask('이 브라우저에서 토큰·열쇠·비밀번호·테마를 모두 지울까요?\n저장소의 대화는 그대로예요.', '모두 지우기', true).then(function (y) {
+                    if (!y) return;
+                    wipeDevice(); location.reload();
+                });
             }
             else if (id === 'dv-key-show') {
                 var k = $('#dv-key');
@@ -1162,6 +1303,16 @@
             catch (e) { Core.keyText(''); err.textContent = e.code === 'badkey' ? '열쇠가 맞지 않아요. 처음 만든 열쇠인지 확인해 주세요.' : (e.message || '확인하지 못했어요'); }
         });
 
+        // 비밀번호 잠금
+        $('#lk-ok').addEventListener('click', lockSubmit);
+        ['#lk-pw', '#lk-pw2'].forEach(function (sel) {
+            $(sel).addEventListener('keydown', function (e) { if (e.key === 'Enter') lockSubmit(); });
+        });
+        $('#lk-forgot').addEventListener('click', async function () {
+            if (!(await ask('비밀번호를 잊었으면 이 브라우저의 로그인 정보를 지우고 처음 설정부터 다시 해요.\nGitHub 토큰과 메모해 둔 열쇠가 필요해요. 대화는 그대로예요.', '처음부터 다시'))) return;
+            wipeDevice(); setupShow();
+        });
+
         // 창으로 돌아오면 다시 읽기
         document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'visible' && !$('#app').hidden && Core.token() && Core.keyText()) reload(true);
@@ -1182,12 +1333,13 @@
     function start() {
         buildSettings();
         bind();
-        if (!Core.token() || !Core.keyText()) { setupShow(); return; }
-        appShow();
-        try { var c = themeCache(); if (c) applyTheme(JSON.parse(c)); } catch (e) {}   // 저번에 받은 테마로 바로 그림
-        show('chat');
-        renderThemeInfo();
-        loadAll();
+        var plain = !!(Core.token() && Core.keyText()), locked = !!lsGet(LOCK);
+        if (plain && locked) { S.remember = true; enterApp(); return; }    // 로그인 유지 중
+        if (plain) { S.remember = true; lockShow('create'); return; }       // 예전부터 쓰던 브라우저: 비밀번호부터 정하기
+        Core.token(''); Core.keyText('');                                   // 반쪽만 남은 값은 지움
+        Core.memoryOnly(true);
+        if (locked) { lockShow('unlock'); return; }
+        setupShow();
     }
     start();
 })();
