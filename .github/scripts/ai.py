@@ -6,8 +6,10 @@
   python ai.py memory --out p.json                 # 기억 지금 바로 다시 정리
   python ai.py apply  p.json                       # 만든 결과를 최신 data/chat.json 에 덧붙임 (두 번 해도 같음)
 
-필요한 Secret: VERTEX_API_KEY (Vertex AI · 서브 키 VERTEX_API_KEY_2) 또는 GEMINI_API_KEY (서브 키 _2 ~ _4), VAULT_KEY
-  둘 다 있으면 Vertex AI 를 먼저 쓰고, 한도가 차거나 안 되면 Gemini API 키로 넘어감
+필요한 Secret: VAULT_KEY 와, 아래 중 하나 이상 (있는 것을 이 순서로 씀 · 한도가 차거나 안 되면 다음으로)
+  VERTEX_SA_JSON  : Vertex AI 서비스 계정 키 (JSON 파일 내용 통째로)
+  VERTEX_API_KEY  : Vertex AI API 키 (서브 키 VERTEX_API_KEY_2)
+  GEMINI_API_KEY  : Google AI Studio 키 (서브 키 _2 ~ _4)
 공개 저장소의 Actions 기록은 누구나 볼 수 있으니 대화 내용은 절대 print 하지 않음.
 """
 import argparse
@@ -22,6 +24,8 @@ import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -196,6 +200,32 @@ URLS = {   # Vertex AI (API 키 방식, global) · Gemini API
     'vertex': 'https://aiplatform.googleapis.com/v1/publishers/google/models/{}:generateContent',
     'gemini': 'https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent',
 }
+SA_URL = 'https://aiplatform.googleapis.com/v1/projects/{}/locations/global/publishers/google/models/{}:generateContent'
+_SA = {}
+
+
+def _b64url(b):
+    return base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+
+
+def sa_token(raw):
+    """서비스 계정 키(JSON) → 1시간짜리 출입증(access token). 키 내용은 절대 출력하지 않음"""
+    if _SA.get('token') and _SA['exp'] > time.time() + 60:
+        return _SA['token'], _SA['project']
+    info = json.loads(raw)
+    t = int(time.time())
+    head = _b64url(json.dumps({'alg': 'RS256', 'typ': 'JWT', 'kid': info.get('private_key_id', '')}).encode())
+    body = _b64url(json.dumps({'iss': info['client_email'], 'scope': 'https://www.googleapis.com/auth/cloud-platform',
+                               'aud': info.get('token_uri') or 'https://oauth2.googleapis.com/token', 'iat': t, 'exp': t + 3600}).encode())
+    key = serialization.load_pem_private_key(info['private_key'].encode(), password=None)
+    sig = _b64url(key.sign(f'{head}.{body}'.encode(), padding.PKCS1v15(), hashes.SHA256()))
+    data = ('grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=' + f'{head}.{body}.{sig}').encode()
+    req = urllib.request.Request(info.get('token_uri') or 'https://oauth2.googleapis.com/token', data=data, method='POST',
+                                 headers={'Content-Type': 'application/x-www-form-urlencoded'})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        tok = json.load(r)
+    _SA.update(token=tok['access_token'], exp=t + int(tok.get('expires_in', 3600)), project=info['project_id'])
+    return _SA['token'], _SA['project']
 SAFETY = [{'category': c, 'threshold': 'BLOCK_ONLY_HIGH'} for c in (
     'HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_DANGEROUS_CONTENT', 'HARM_CATEGORY_SEXUALLY_EXPLICIT')]
 SPENT = set()
@@ -204,12 +234,15 @@ NO_THINK = set()
 
 def api_keys():
     out = []
+    sa = os.environ.get('VERTEX_SA_JSON', '').strip()
+    if sa:
+        out.append(('VERTEX_SA_JSON', sa, 'vertex_sa'))
     for n in KEY_NAMES:
         k = os.environ.get(n, '').strip()
         if k and k not in [x for _, x, _ in out]:
             out.append((n, k, 'vertex' if n.startswith('VERTEX') else 'gemini'))
     if not out:
-        sys.exit('VERTEX_API_KEY (또는 GEMINI_API_KEY) 가 없어요. 저장소 Settings → Secrets and variables → Actions 에 넣어 주세요.')
+        sys.exit('VERTEX_SA_JSON · VERTEX_API_KEY · GEMINI_API_KEY 중 하나도 없어요. 저장소 Settings → Secrets and variables → Actions 에 넣어 주세요.')
     return out
 
 
@@ -239,10 +272,23 @@ def gemini(model_list, system, prompt, max_tokens=4096, temperature=0.95, think_
             if (name, model) in SPENT:
                 continue
             for attempt in range(3):
+                if kind == 'vertex_sa':
+                    try:
+                        tok, proj = sa_token(key)
+                    except urllib.error.HTTPError as e:
+                        errors.append(f'{name}: 출입증 받기 실패 HTTP {e.code} {e.read().decode(errors="replace")[:200]}')
+                        SPENT.add((name, model))
+                        break
+                    except Exception as e:
+                        errors.append(f'{name}: 서비스 계정 키를 읽지 못했어요 ({type(e).__name__}). JSON 파일 내용을 통째로 넣었는지 확인해 주세요')
+                        SPENT.add((name, model))
+                        break
+                    url, auth = SA_URL.format(proj, model), {'Authorization': 'Bearer ' + tok}
+                else:
+                    url, auth = URLS[kind].format(model), {'x-goog-api-key': key}
                 req = urllib.request.Request(
-                    URLS[kind].format(model),
-                    data=json.dumps(body).encode(), method='POST',
-                    headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
+                    url, data=json.dumps(body).encode(), method='POST',
+                    headers=dict({'Content-Type': 'application/json'}, **auth))
                 try:
                     with urllib.request.urlopen(req, timeout=180) as r:
                         data = json.load(r)
