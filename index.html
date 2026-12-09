@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#bacee0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1e2329" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="talk">
+<meta name="robots" content="noindex, nofollow">
+<title>talk</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============================== 앱 ============================== -->
+<div id="app" hidden>
+
+  <!-- 채팅 -->
+  <section id="tab-chat" class="tab">
+    <header class="top chat-top">
+      <div class="who"><div class="avatar sm" data-avatar></div><b id="ai-name">AI</b></div>
+      <div class="acts">
+        <button class="icon" id="btn-search" aria-label="검색"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+        <button class="icon" id="btn-favs" aria-label="하트 모아 보기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20s-7.5-4.6-7.5-10.2A4.2 4.2 0 0 1 12 7.3a4.2 4.2 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20z"/></svg></button>
+        <button class="icon" id="btn-reload" aria-label="새로 고침"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/></svg></button>
+      </div>
+    </header>
+    <div id="msgs" class="msgs"></div>
+    <form id="composer" class="composer" autocomplete="off">
+      <button type="button" id="btn-photo" class="plus" aria-label="사진 보내기">+</button>
+      <input type="file" id="file-photo" accept="image/*" hidden>
+      <textarea id="input" class="ta" rows="1" placeholder="메시지 입력"></textarea>
+      <button type="submit" id="btn-send" class="send">전송</button>
+    </form>
+  </section>
+
+  <!-- 편지 -->
+  <section id="tab-letters" class="tab" hidden>
+    <header class="top"><b>편지</b></header>
+    <div id="letters-body" class="scroll pad"></div>
+  </section>
+
+  <!-- 설정 -->
+  <section id="tab-settings" class="tab" hidden>
+    <header class="top"><b>AI 설정</b></header>
+    <div id="settings-body" class="scroll"></div>
+    <div id="savebar" class="savebar" hidden>
+      <button type="button" class="btn" id="btn-revert">되돌리기</button>
+      <button type="button" class="btn primary" id="btn-save">저장</button>
+    </div>
+  </section>
+
+  <nav class="tabbar">
+    <button data-tab="chat" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M12 4c4.97 0 9 3.13 9 7s-4.03 7-9 7c-.9 0-1.77-.1-2.6-.3L5 19.5l1.2-3.4C4.2 14.8 3 13 3 11c0-3.87 4.03-7 9-7z"/></svg><span>채팅</span></button>
+    <button data-tab="letters"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 7 8.5 6 8.5-6"/></svg><span>편지</span></button>
+    <button data-tab="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h9M19 6h1M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="16" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/></svg><span>설정</span></button>
+  </nav>
+</div>
+
+<!-- ============================== 설치 마법사 ============================== -->
+<section id="setup" hidden>
+  <div class="setup-box">
+    <h1>처음 설정</h1>
+    <p class="hint">이 기기에서 처음 열었어요. 두 가지만 넣으면 돼요.</p>
+
+    <div class="step" id="st-token">
+      <h2>1. GitHub 토큰</h2>
+      <p class="hint">GitHub 프사 → Settings → Developer settings → Personal access tokens → <b>Fine-grained tokens</b> → Generate new token.<br>
+        저장소는 <b>이 저장소만</b>, 권한은 <b>Contents</b>와 <b>Actions</b>를 <b>Read and write</b>로.</p>
+      <input id="su-token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…">
+      <button type="button" class="btn primary wide" id="su-token-ok">확인</button>
+      <p class="err" id="su-token-err"></p>
+    </div>
+
+    <div class="step" id="st-key" hidden>
+      <h2>2. 열쇠</h2>
+      <div id="su-new" hidden>
+        <p class="hint">처음 설치예요. 대화·설정·사진을 잠글 열쇠를 만들어요.</p>
+        <button type="button" class="btn primary wide" id="su-make">새 열쇠 만들기</button>
+        <div id="su-made" hidden>
+          <code class="keybox bigkey" id="su-keytext"></code>
+          <button type="button" class="btn wide" id="su-copy">열쇠 복사</button>
+          <p class="warn">이 열쇠를 저장소 <b>Settings → Secrets and variables → Actions → New repository secret</b>에 이름 <b>VAULT_KEY</b>로 넣고, 메모장 등에 따로 보관하세요.<br><b>잃어버리면 대화를 못 엽니다.</b></p>
+          <label class="check"><input type="checkbox" id="su-done"> Secret에 넣고 따로 보관했어요</label>
+          <button type="button" class="btn primary wide" id="su-key-ok" disabled>다음</button>
+        </div>
+      </div>
+      <div id="su-old" hidden>
+        <p class="hint">이미 쓰고 있는 저장소예요. 처음에 만들어 둔 열쇠를 붙여 넣어 주세요.</p>
+        <input id="su-key" type="password" autocomplete="off" spellcheck="false" placeholder="열쇠 붙여넣기">
+        <button type="button" class="btn primary wide" id="su-paste-ok">확인</button>
+      </div>
+      <p class="err" id="su-key-err"></p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== 겹쳐 뜨는 것들 ============================== -->
+<div id="sheet" class="overlay sheet" hidden></div>
+<div id="modal" class="overlay center" hidden></div>
+<div id="panel" class="overlay panel" hidden></div>
+<div id="viewer" class="overlay viewer" hidden><img alt=""></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
