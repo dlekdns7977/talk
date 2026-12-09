@@ -8,7 +8,7 @@
     'use strict';
 
     // ---------------------------------------------------------------- 상수
-    var CHAT = 'data/chat.json', CONFIG = 'data/config.json';
+    var CHAT = 'data/chat.json', CONFIG = 'data/config.json', THEME = 'data/theme.json';
     var FB = function () { return { chat: [], letters: {}, memory: { summary: '', upto: '' } }; };
     var OOC_RE = /\*\s*OOC\s*[:：][\s\S]*?\*/gi;
     var PHOTO_RE = /^\(\s*사진\s*[:：]\s*([^()]+?)\s*\)$/;
@@ -31,7 +31,8 @@
         letterOpen: null, letterBusy: null, replyBusy: null,
         memBusy: false, memDirty: false,
         dirty: {}, newPhoto: null, avatarURL: '',
-        newKey: ''
+        newKey: '',
+        theme: null, themeSig: ''
     };
 
     // ---------------------------------------------------------------- 작은 도구
@@ -201,10 +202,14 @@
     // ---------------------------------------------------------------- 불러오기
     async function loadAll() {
         try {
-            var r = await Promise.all([Core.readJSON(CONFIG, null), Core.readJSON(CHAT, FB())]);
+            var r = await Promise.all([Core.readJSON(CONFIG, null), Core.readJSON(CHAT, FB()), Core.readJSON(THEME, {}).catch(function () { return { data: null }; })]);
             S.cfgExists = !!r[0].data;
             S.cfg = r[0].data || {};
             S.store = norm(r[1].data);
+            var t = r[2].data;
+            if (t && t.colors) { themeCache(JSON.stringify(t)); applyTheme(t); }
+            else if (t) { themeCache(null); applyTheme(null); }
+            renderThemeInfo();
         } catch (e) { handleErr(e); }
         updateHeader();
         fillSettings();
@@ -237,11 +242,102 @@
         if (S.cfg.ai_photo) { try { S.avatarURL = await Core.imageURL(S.cfg.ai_photo); } catch (e) {} }
         paintAvatars();
     }
+    function themeAvatar() { return (S.theme && S.theme.images && S.theme.images.avatar) || ''; }
     function paintAvatars(root) {
+        var url = S.avatarURL || themeAvatar();
         $$('[data-avatar]', root).forEach(function (el) {
-            if (S.avatarURL) { el.style.backgroundImage = 'url("' + S.avatarURL + '")'; el.textContent = ''; }
+            if (url) { el.style.backgroundImage = 'url("' + url + '")'; el.textContent = ''; }
             else { el.style.backgroundImage = ''; el.textContent = initial(); }
         });
+    }
+
+    // ---------------------------------------------------------------- 테마 (data/theme.json — 암호화 저장, 이 기기엔 캐시)
+    var THEME_VARS = ['--bg', '--top', '--bar', '--input', '--text', '--sub', '--meta', '--ai', '--aiText', '--me', '--meText',
+        '--primary', '--primaryText', '--line', '--day', '--chip', '--plus', '--avatarBg'];
+    var TAB_HTML = {};
+    function themeCache(v) {
+        try {
+            if (v === undefined) return localStorage.getItem('theme_cache') || '';
+            if (v) localStorage.setItem('theme_cache', v); else localStorage.removeItem('theme_cache');
+        } catch (e) {}
+        return '';
+    }
+    function px(v, sc) { return (v / sc).toFixed(2) + 'px'; }
+    function bubbleCSS(sel, b, sc) {
+        var s = b.slice, p = b.pad, more = [3, 5, 3, 5];          // 글자가 테두리에 붙지 않게 조금 더
+        return sel + '{background:none;border-radius:0;position:relative;isolation:isolate;padding:' + p.map(function (v, i) { return (v / sc + more[i]).toFixed(2) + 'px'; }).join(' ') +
+            ';min-width:' + px(s[1] + s[3], sc) + ';min-height:' + px(s[0] + s[2], sc) + '}' +
+            sel + '::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;border-style:solid;border-color:transparent;border-width:' +
+            s.map(function (v) { return px(v, sc); }).join(' ') + ';border-image:url("' + b.img + '") ' + s.join(' ') + ' fill stretch}';
+    }
+    function setThemeColor(c) {
+        $$('meta[name="theme-color"]').forEach(function (m) {
+            if (!m.dataset.orig) m.dataset.orig = m.content;
+            m.content = c || m.dataset.orig;
+        });
+    }
+    function applyTheme(t) {
+        var ok = !!(t && t.colors && t.bubbles);
+        var sig = ok ? (t.name || '') + ':' + JSON.stringify(t).length : '';
+        if (sig === S.themeSig) return;
+        S.themeSig = sig;
+        S.theme = ok ? t : null;
+        var chat = $('#tab-chat'), bar = $('.tabbar'), st = $('#theme-style');
+        if (!st) { st = document.createElement('style'); st.id = 'theme-style'; document.head.appendChild(st); }
+        THEME_VARS.forEach(function (k) { chat.style.removeProperty(k); bar.style.removeProperty(k); });
+        $$('.tabbar button').forEach(function (b) {
+            if (!TAB_HTML[b.dataset.tab]) TAB_HTML[b.dataset.tab] = b.innerHTML;
+            b.innerHTML = TAB_HTML[b.dataset.tab];
+        });
+        $('#app').classList.toggle('themed', ok);
+        if (!ok) { st.textContent = ''; setThemeColor(null); paintAvatars(); paintProfilePhoto(); return; }
+        var c = t.colors, sc = +t.scale || 3, B = t.bubbles;
+        var vars = {
+            '--bg': c.bg, '--top': c.header, '--bar': c.inputBar, '--input': c.input, '--text': c.text, '--sub': c.sub, '--meta': c.sub,
+            '--ai': c.you, '--aiText': c.youText, '--me': c.me, '--meText': c.meText, '--primary': c.send, '--primaryText': c.sendText,
+            '--line': c.line, '--day': c.day, '--chip': c.chip, '--plus': c.menu, '--avatarBg': c.avatarBg
+        };
+        Object.keys(vars).forEach(function (k) { if (vars[k]) chat.style.setProperty(k, vars[k]); });
+        if (c.tab) bar.style.setProperty('--bar', c.tab);
+        if (c.text) bar.style.setProperty('--text', c.text);
+        if (c.sub) bar.style.setProperty('--sub', c.sub);
+        var A = '#app.themed ';
+        st.textContent =
+            (B.me1 ? bubbleCSS(A + '.row.me.first .bubble', B.me1, sc) : '') +
+            (B.me2 ? bubbleCSS(A + '.row.me:not(.first) .bubble', B.me2, sc) : '') +
+            (B.you1 ? bubbleCSS(A + '.row.ai.first .bubble', B.you1, sc) : '') +
+            (B.you2 ? bubbleCSS(A + '.row.ai:not(.first) .bubble', B.you2, sc) : '');
+        var tabs = (t.images && t.images.tabs) || {};
+        $$('.tabbar button').forEach(function (b) {
+            var ic = tabs[b.dataset.tab], label = $('span', b).textContent;
+            if (ic && ic[0]) b.innerHTML = '<img class="ti off" alt="" src="' + ic[0] + '"><img class="ti on" alt="" src="' + (ic[1] || ic[0]) + '"><span>' + esc(label) + '</span>';
+        });
+        setThemeColor(c.status || c.header);
+        paintAvatars(); paintProfilePhoto();
+    }
+    function renderThemeInfo() {
+        var el = $('#th-name');
+        if (el) el.textContent = S.theme ? '지금 테마: ' + (S.theme.name || '이름 없음') : '지금 테마: 기본';
+    }
+    async function loadThemeFile(f) {
+        var t;
+        try { t = JSON.parse(await f.text()); } catch (e) { toast('테마 파일을 읽지 못했어요', 3000); return; }
+        if (!t || !t.colors || !t.bubbles) { toast('테마 파일이 아니에요', 3000); return; }
+        toast('테마를 잠가서 저장하는 중…', 60000);
+        try {
+            await Core.modifyJSON(THEME, {}, function () { return t; }, '테마');
+            themeCache(JSON.stringify(t));
+            applyTheme(t); renderThemeInfo(); render();
+            toast('테마를 바꿨어요');
+        } catch (e) { handleErr(e); }
+    }
+    async function resetTheme() {
+        if (!(await ask('기본 테마로 돌아갈까요?\n저장소에 있는 테마도 지워져요.', '기본으로'))) return;
+        try {
+            await Core.modifyJSON(THEME, {}, function () { return {}; }, '테마');
+            themeCache(null); applyTheme(null); renderThemeInfo(); render();
+            toast('기본 테마로 바꿨어요');
+        } catch (e) { handleErr(e); }
     }
     function updateHeader() {
         $('#ai-name').textContent = S.cfg.ai_name || 'AI';
@@ -282,7 +378,7 @@
             if (newDay) out += '<div class="day"><span>' + dateLabel(day) + '</span></div>';
             out += rowHTML(r, {
                 me: me,
-                first: !me && (newDay || prev.from !== 'ai'),
+                first: newDay || prev.from !== r.from,
                 showTime: !next || next.from !== r.from || next.at.slice(0, 16) !== r.at.slice(0, 16),
                 retry: r.id === retryId,
                 local: o.live && !!S.local[r.id]
@@ -634,6 +730,11 @@
             F('user_name', 'text', 'AI가 나를 부를 이름', '', { ph: '나' }) +
             F('timezone', 'text', '시간대', '이 기기 시간대: ' + (tz || '알 수 없음') + ' (둘이 같아야 해요)', { ph: 'Asia/Seoul' }) + '</div>';
 
+        h += '<div class="card" id="sec-theme"><h2>테마</h2><p class="desc">카톡 테마처럼 채팅방을 꾸며요. 테마는 열쇠로 잠가서 저장소에 저장돼요.</p>' +
+            '<p class="small" id="th-name"></p><div class="row-btns"><button type="button" class="btn sm" id="th-pick">테마 파일 불러오기</button>' +
+            '<button type="button" class="btn sm" id="th-reset">기본 테마로</button></div>' +
+            '<input type="file" id="th-file" accept=".json,application/json" hidden></div>';
+
         h += '<div class="card" id="sec-prompt"><h2>프롬프트</h2><p class="desc"><code>{ai}</code> <code>{user}</code>라고 쓰면 이름으로 바뀌어요. <code>{user}이(가)</code>처럼 쓰면 조사도 맞춰져요.</p>' +
             PROMPTS.map(function (p) { return F('prompt.' + p[0], 'area', p[1], p[2], { ph: p[3], rows: p[4], big: p[5], count: true }); }).join('') + '</div>';
 
@@ -721,6 +822,7 @@
         if (!el) return;
         var p = S.newPhoto !== null ? S.newPhoto : S.cfg.ai_photo, url = '';
         if (p) { try { url = await Core.imageURL(p); } catch (e) {} }
+        if (!url && S.newPhoto !== '') url = themeAvatar();
         if (url) { el.style.backgroundImage = 'url("' + url + '")'; el.textContent = ''; }
         else { el.style.backgroundImage = ''; el.textContent = initial(); }
     }
@@ -1012,6 +1114,8 @@
             var id = e.target.closest('button') && e.target.closest('button').id;
             if (id === 'pf-pick') $('#pf-file').click();
             else if (id === 'pf-clear') { S.newPhoto = ''; S.dirty.ai_photo = !!S.cfg.ai_photo; if (!S.dirty.ai_photo) delete S.dirty.ai_photo; paintProfilePhoto(); updateSavebar(); }
+            else if (id === 'th-pick') $('#th-file').click();
+            else if (id === 'th-reset') resetTheme();
             else if (id === 'mem-save') saveMemory();
             else if (id === 'mem-run') runMemory();
             else if (id === 'arc-open') openArchive();
@@ -1030,6 +1134,10 @@
         $('#pf-file').addEventListener('change', function (e) {
             var f = e.target.files && e.target.files[0]; e.target.value = '';
             if (f) pickProfile(f);
+        });
+        $('#th-file').addEventListener('change', function (e) {
+            var f = e.target.files && e.target.files[0]; e.target.value = '';
+            if (f) loadThemeFile(f);
         });
         $('#btn-save').addEventListener('click', saveSettings);
         $('#btn-revert').addEventListener('click', function () { fillSettings(); toast('되돌렸어요'); });
@@ -1076,7 +1184,9 @@
         bind();
         if (!Core.token() || !Core.keyText()) { setupShow(); return; }
         appShow();
+        try { var c = themeCache(); if (c) applyTheme(JSON.parse(c)); } catch (e) {}   // 저번에 받은 테마로 바로 그림
         show('chat');
+        renderThemeInfo();
         loadAll();
     }
     start();

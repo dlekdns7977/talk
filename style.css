@@ -72,7 +72,7 @@ a { color: inherit; }
 }
 @media (min-width: 481px) { #app { box-shadow: 0 0 0 1px var(--line), 0 10px 40px rgba(0, 0, 0, .12); } }
 .tab { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#tab-chat { background: var(--bg); }
+#tab-chat { background: var(--bg); color: var(--text); }
 
 .top {
     flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -91,7 +91,7 @@ a { color: inherit; }
 .pad { padding: 4px 14px 28px; }
 
 /* ---------------------------------------------------------------- 탭 막대 */
-.tabbar { flex: none; display: flex; background: var(--bar); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.tabbar { flex: none; display: flex; color: var(--text); background: var(--bar); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
 .tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0 6px; font-size: 11px; color: var(--sub); }
 .tabbar svg { width: 24px; height: 24px; }
 .tabbar button.on { color: var(--text); font-weight: 700; }
@@ -135,8 +135,8 @@ body.kb .tabbar { display: none; }
 .bubble a { color: inherit; text-decoration: underline; word-break: break-all; }
 .meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; font-size: 11px; color: var(--sub); white-space: nowrap; }
 .row.ai .meta { align-items: flex-start; }
-#tab-chat .meta { color: #4a5a68; }
-@media (prefers-color-scheme: dark) { #tab-chat .meta { color: var(--sub); } }
+#tab-chat .meta { color: var(--meta, #4a5a68); }
+@media (prefers-color-scheme: dark) { #tab-chat .meta { color: var(--meta, var(--sub)); } }
 .fav { color: #ff4d6d; font-size: 12px; }
 .retry { width: 26px; height: 26px; border-radius: 50%; background: var(--card); color: var(--danger); font-size: 16px; line-height: 1; }
 .sending .content { opacity: .55; }
@@ -164,13 +164,20 @@ body.kb .tabbar { display: none; }
 .notice { margin: 14px auto; max-width: 320px; background: var(--card); border-radius: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.5; text-align: center; }
 
 .composer { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 8px; background: var(--bar); border-top: 1px solid var(--line); }
-.plus { width: 36px; height: 36px; flex: none; border-radius: 50%; font-size: 26px; line-height: 1; color: var(--sub); }
+.plus { width: 36px; height: 36px; flex: none; border-radius: 50%; font-size: 26px; line-height: 1; color: var(--plus, var(--sub)); }
 .ta {
     flex: 1; min-width: 0; min-height: 38px; max-height: 140px; resize: none; overflow-y: hidden;
     background: var(--input); border: 1px solid var(--line); border-radius: 19px; padding: 7px 14px; line-height: 1.45; outline: none;
 }
 .send { flex: none; height: 38px; padding: 0 15px; border-radius: 19px; background: var(--primary); color: var(--primaryText); font-weight: 700; font-size: 14px; }
 .send:disabled { opacity: .4; }
+
+/* ---------------------------------------------------------------- 테마 (app.js 가 색·말풍선 그림을 채움) */
+#app.themed .avatar { background-color: var(--avatarBg, #9fb3c8); }
+#app.themed .chat-top { border-bottom: 1px solid var(--line); }
+.tabbar .ti { width: 30px; height: 30px; object-fit: contain; }
+.tabbar .ti.on, .tabbar button.on .ti.off { display: none; }
+.tabbar button.on .ti.on { display: block; }
 
 /* ---------------------------------------------------------------- 버튼 */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 40px; padding: 0 16px; border-radius: 12px; background: var(--chip); font-weight: 600; font-size: 14px; }
