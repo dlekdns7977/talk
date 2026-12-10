@@ -257,7 +257,7 @@ details summary { cursor: pointer; font-size: 14px; font-weight: 600; }
 .center { align-items: center; justify-content: center; padding: 20px; }
 .modal-box { width: 100%; max-width: 380px; background: var(--card); border-radius: 18px; padding: 20px; animation: up .15s ease-out; }
 .modal-box h3 { margin: 0 0 8px; font-size: 16px; }
-.modal-box p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--sub); white-space: pre-wrap; }
+.modal-box p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--sub); white-space: pre-wrap; overflow-wrap: anywhere; }
 .modal-box textarea { margin-top: 10px; min-height: 120px; max-height: 50dvh; overflow-y: auto; }
 .modal-btns { display: flex; gap: 8px; margin-top: 16px; }
 .modal-btns .btn { flex: 1; }
@@ -300,3 +300,13 @@ mark { background: #ffe066; color: #191919; border-radius: 3px; padding: 0 1px; 
 #lock input[type=password] { width: 100%; border: 1px solid var(--line); background: var(--input); border-radius: 10px; padding: 12px; margin: 0 0 10px; outline: none; }
 .check { line-height: 1.45; }
 .linkbtn { display: block; margin: 14px auto 0; font-size: 13px; color: var(--sub); text-decoration: underline; }
+
+/* ---------------------------------------------------------------- 이모지 반응 */
+.reacts {
+    display: inline-block; font-size: 13px; line-height: 1; padding: 3px 6px; border-radius: 11px;
+    background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .12); letter-spacing: 1px;
+}
+.emoji-row { display: flex; justify-content: space-between; padding: 6px 6px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.sheet-box .emoji-row button { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 25px; line-height: 44px; }
+.sheet-box .emoji-row button.on { background: var(--chip); box-shadow: 0 0 0 2px #f0b400 inset; }
+.sheet-box .emoji-row .more { font-size: 20px; color: var(--sub); background: var(--chip); }

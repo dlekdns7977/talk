@@ -4,6 +4,9 @@
   python ai.py letter [--date D] [--force] --out p.json   # 오늘의 편지 (하루 한 통)
   python ai.py reply  --date D --out p.json        # 편지에 단 내 답장에 답글
   python ai.py memory --out p.json                 # 기억 지금 바로 다시 정리
+  python ai.py nudge  --out p.json                 # (30분마다) 때가 됐으면 캐릭터가 먼저 메시지
+  python ai.py ping   --out p.json                 # 알림 시험
+  python ai.py notify p.json                       # 저장 뒤, 결과에 알림이 있으면 폰으로 푸시 (VAPID_PRIVATE_KEY)
   python ai.py apply  p.json                       # 만든 결과를 최신 data/chat.json 에 덧붙임 (두 번 해도 같음)
 
 필요한 Secret: VAULT_KEY 와, 아래 중 하나 이상 (있는 것을 이 순서로 씀 · 한도가 차거나 안 되면 다음으로)
@@ -15,22 +18,27 @@
 """
 import argparse
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric import ec, padding
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 STORE = 'data/chat.json'
+PUSH = 'data/push.json'
 CONFIG = 'data/config.json'
 ARCHIVE = 'data/archive/'
 KEEP_DAYS = 90
@@ -133,6 +141,13 @@ DEFAULTS = {
     'memory_chars': 600,
     'history': 30,
     'history_days': 3,
+    'nudge': False,
+    'nudge_min_hours': 2,
+    'nudge_max_hours': 7,
+    'nudge_quiet': '',
+    'nudge_max_unanswered': 3,
+    'notify_preview': False,
+    'notify_replies': False,
 }
 
 
@@ -371,11 +386,17 @@ def history(store, cfg, n=None, days=None):
     if not rows:                    # 며칠 쉬었다 와도 마지막 몇 마디는 보이게
         rows = store['view'][-6:]
 
+    def react(r):
+        x = r.get('react') or {}
+        out = [f"{C(cfg, 'user_name')}의 반응 {x['me']}" for _ in [0] if x.get('me')] + \
+              [f"{C(cfg, 'ai_name')}의 반응 {x['ai']}" for _ in [0] if x.get('ai')]
+        return f"  [{', '.join(out)}]" if out else ''
+
     def line(r):
         t = f"[{r['at'][5:16].replace('T', ' ')}] {who(cfg, r)}: "
         if r.get('img'):
-            return t + f"(사진을 보냄{' — 아래 첨부' if r.get('_new') else ''}) {r.get('text') or ''}".rstrip()
-        return t + r['text']
+            return (t + f"(사진을 보냄{' — 아래 첨부' if r.get('_new') else ''}) {r.get('text') or ''}").rstrip() + react(r)
+        return t + r['text'] + react(r)
     return '\n'.join(line(r) for r in rows)
 
 
@@ -426,6 +447,39 @@ def bubbles(cfg, text):
     return parts or ['…']
 
 
+# ---------------------------------------------------------------- 이모지 반응
+REACT = re.compile(r'^\s*\(\s*반응\s*(\d*)\s*[:：]\s*([^()\n]{1,12}?)\s*\)\s*$')
+
+
+def is_emoji(e):
+    return bool(e) and len(e) <= 8 and not re.search(r'[\w가-힣ㄱ-ㅎㅏ-ㅣ\s]', e)
+
+
+def pull_reactions(text, targets):
+    """답 안의 (반응: 😂) / (반응 2: 😂) 줄을 빼내서 [{id, emoji}] 로. targets = 방금 온 내 메시지들 (1번부터)"""
+    keep, out = [], {}
+    for l in text.split('\n'):
+        m = REACT.match(l)
+        if not m:
+            keep.append(l)
+            continue
+        n, e = m.group(1), m.group(2).strip()
+        if targets and is_emoji(e):
+            i = int(n) - 1 if n else len(targets) - 1
+            if 0 <= i < len(targets):
+                out[targets[i]['id']] = e
+    return '\n'.join(keep), [{'id': k, 'emoji': v} for k, v in out.items()]
+
+
+def react_rule(cfg, targets):
+    u = C(cfg, 'user_name')
+    lines = '\n'.join(f"  {i + 1}) {clip(r.get('text') or '(사진)', 60)}" for i, r in enumerate(targets[-9:]))
+    return fix_josa(f"\n# 반응 달기 (선택)\n- {u}이(가) 방금 보낸 메시지에 이모지 하나로 반응을 달 수 있어. "
+                    f"캐릭터 성격과 지금 기분에 맞을 때만, 매번 달 필요는 없어.\n"
+                    f"- 달려면 답장 맨 앞 줄에 (반응: 이모지) 라고 써. 여러 개 중 고르려면 (반응 2: 이모지)처럼 번호를 써.\n"
+                    f"- 방금 온 메시지:\n{lines}")
+
+
 # ---------------------------------------------------------------- 내 메시지에 답장
 def new_photos(store, pending):
     out = []
@@ -463,11 +517,18 @@ def make_chat(store, cfg):
               f"{names(cfg, P(cfg, 'photo', PHOTO_RULE))}")
     if imgs:
         prompt += fix_josa(f'\n- {u}이(가) 사진을 보냈어 (첨부). 사진을 직접 보고 그 내용에 맞게 반응해.')
+    targets = pending[-9:]
+    prompt += react_rule(cfg, targets)
     text, model = gemini(models(cfg, 'light'), system_prompt(cfg), prompt, temperature=float(C(cfg, 'temperature')),
                          think_level=think(cfg, 'chat'), images=imgs)
+    text, reacts = pull_reactions(text, targets)
     at = stamp()
     patch = {'chat': [{'id': new_id('a'), 'from': 'ai', 'text': b, 'at': at, 'model': model} for b in bubbles(cfg, text)],
              'answered_upto': max(r['at'] for r in pending)}
+    if reacts:
+        patch['reactions'] = reacts
+    if C(cfg, 'notify_replies'):
+        patch['notify'] = {'kind': 'reply', 'text': patch['chat'][0]['text']}
     mem = make_memory(store, cfg, extra_chat=patch['chat'])
     if mem:
         patch['memory'] = mem
@@ -544,6 +605,135 @@ def make_memory(store, cfg, extra_chat=(), letter=None, force=False):
     return {'summary': summary.strip(), 'upto': last, 'at': stamp()}
 
 
+# ---------------------------------------------------------------- 먼저 연락 (선톡) — 30분마다 불려서 때가 됐는지 봄
+def in_quiet(cfg, t):
+    m = re.fullmatch(r'\s*(\d{1,2}):?(\d{2})?\s*[-~]\s*(\d{1,2}):?(\d{2})?\s*', str(C(cfg, 'nudge_quiet') or ''))
+    if not m:
+        return False
+    a = int(m.group(1)) * 60 + int(m.group(2) or 0)
+    b = int(m.group(3)) * 60 + int(m.group(4) or 0)
+    x = t.hour * 60 + t.minute
+    return a <= x < b if a <= b else (x >= a or x < b)
+
+
+def make_nudge(store, cfg, force=False):
+    if not C(cfg, 'nudge') and not force:
+        print('먼저 연락하기가 꺼져 있어요.')
+        return None
+    t = now()
+    view = store['view']
+    if not view:
+        print('아직 대화가 없어요.')
+        return None
+    if any(r['from'] == 'me' and r['at'] > (store.get('answered_upto') or '') for r in view):
+        print('답장 기다리는 메시지가 있어요.')
+        return None
+    last = max(r['at'] for r in view)
+    lo, hi = float(C(cfg, 'nudge_min_hours')), float(C(cfg, 'nudge_max_hours'))
+    if hi < lo:
+        lo, hi = hi, lo
+    frac = int(hashlib.sha256(last.encode()).hexdigest()[:8], 16) / 0xffffffff     # 마지막 대화마다 정해지는 무작위 간격
+    due = datetime.fromisoformat(last) + timedelta(hours=lo + (hi - lo) * frac)
+    if not force:
+        if t < due:
+            print(f'아직 때가 아니에요 ({int((due - t).total_seconds() // 60)}분 남음).')
+            return None
+        if in_quiet(cfg, t):
+            print('조용한 시간이에요.')
+            return None
+    last_me = max([x['at'] for x in view if x['from'] == 'me'] or [''])
+    streak = len({r['at'] for r in view if r.get('nudge') and r['at'] > last_me})     # 내가 답 안 한 선톡이 몇 번 연속인지
+    if streak >= int(C(cfg, 'nudge_max_unanswered')) and not force:
+        print('답 없는 선톡이 많아서 쉬어요.')
+        return None
+    day = t.strftime('%Y-%m-%d')
+    if len({r['at'] for r in store['chat'] if r['from'] == 'ai' and r['at'][:10] == day}) >= int(C(cfg, 'max_chat_replies_per_day')):
+        print('오늘 답장 한도를 넘었어요.')
+        return None
+    u = C(cfg, 'user_name')
+    gap = (t - datetime.fromisoformat(last_me or last)).total_seconds() / 3600
+    prompt = (fix_josa(f"지금은 {date_label(day)} {t.strftime('%H:%M')}. {u}에게서 마지막 메시지가 온 지 약 {gap:.0f}시간 지났어. "
+                       f"이번엔 네가 먼저 {u}에게 메시지를 보내.\n\n") +
+              f"# 기억 (지금까지 알게 된 것)\n{memory(store)}\n\n"
+              f"# 최근 편지\n{clip((store['letters'].get(max(store['letters'] or [''])) or {}).get('body'), 400) or '(없음)'}\n\n"
+              f"# 대화 (마지막이 가장 최근)\n{history(store, cfg)}\n\n"
+              f"# 쓰는 법\n{names(cfg, P(cfg, 'nudge', '지금 시각과 요즘 일에 어울리게, 먼저 연락하는 짧은 말풍선 1~3개. 근황을 묻거나 하던 이야기를 잇거나 생각나서 보낸 것처럼 자연스럽게.'))}\n"
+              + (fix_josa(f"- 지난번에 먼저 보낸 메시지에 {u}이(가) 아직 답하지 않았어. 재촉하지 말고 가볍게.\n") if streak else '') +
+              f"- 말풍선마다 줄을 바꿔. 메시지 본문만, 최대 {C(cfg, 'max_bubbles')}줄.\n"
+              f"{names(cfg, P(cfg, 'photo', PHOTO_RULE))}")
+    text, model = gemini(models(cfg, 'light'), system_prompt(cfg), prompt, temperature=float(C(cfg, 'temperature')),
+                         think_level=think(cfg, 'chat'))
+    text, _ = pull_reactions(text, [])
+    at = stamp()
+    chat = [{'id': new_id('a'), 'from': 'ai', 'text': b, 'at': at, 'model': model, 'nudge': True} for b in bubbles(cfg, text)]
+    return {'chat': chat, 'notify': {'kind': 'nudge', 'text': chat[0]['text']}}
+
+
+# ---------------------------------------------------------------- 폰 알림 (웹 푸시: RFC 8291 aes128gcm + VAPID) — 내용은 폰만 풀 수 있게 암호화
+def _ub64(s):
+    return base64.urlsafe_b64decode(s + '=' * (-len(s) % 4))
+
+
+def _hkdf(salt, ikm, info, n):
+    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
+    return hmac.new(prk, info + b'\x01', hashlib.sha256).digest()[:n]
+
+
+def push_encrypt(payload: bytes, p256dh: str, auth: str):
+    ua_pub = _ub64(p256dh)
+    as_key = ec.generate_private_key(ec.SECP256R1())
+    as_pub = as_key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    shared = as_key.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub))
+    ikm = _hkdf(_ub64(auth), shared, b'WebPush: info\x00' + ua_pub + as_pub, 32)
+    salt = os.urandom(16)
+    cek = _hkdf(salt, ikm, b'Content-Encoding: aes128gcm\x00', 16)
+    nonce = _hkdf(salt, ikm, b'Content-Encoding: nonce\x00', 12)
+    body = AESGCM(cek).encrypt(nonce, payload + b'\x02', None)
+    return salt + (4096).to_bytes(4, 'big') + bytes([len(as_pub)]) + as_pub + body
+
+
+def vapid_header(endpoint, priv_b64):
+    key = ec.derive_private_key(int.from_bytes(_ub64(priv_b64.strip()), 'big'), ec.SECP256R1())
+    pub = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    u = urllib.parse.urlsplit(endpoint)
+    repo = os.environ.get('GITHUB_REPOSITORY', 'talk/talk').split('/')
+    claims = {'aud': f'{u.scheme}://{u.netloc}', 'exp': int(time.time()) + 12 * 3600, 'sub': f'https://{repo[0]}.github.io/{repo[-1]}/'}
+    head = _b64url(json.dumps({'typ': 'JWT', 'alg': 'ES256'}).encode())
+    body = _b64url(json.dumps(claims).encode())
+    r, s_ = decode_dss_signature(key.sign(f'{head}.{body}'.encode(), ec.ECDSA(hashes.SHA256())))
+    sig = _b64url(r.to_bytes(32, 'big') + s_.to_bytes(32, 'big'))
+    return f'vapid t={head}.{body}.{sig}, k={_b64url(pub)}'
+
+
+def notify(patch, cfg):
+    n = patch.get('notify')
+    if not n:
+        return
+    priv = os.environ.get('VAPID_PRIVATE_KEY', '').strip()
+    if not priv:
+        print('[알림] VAPID_PRIVATE_KEY 가 없어서 건너뜀')
+        return
+    subs = (load(PUSH, None) or {}).get('subs') or []
+    if not subs:
+        print('[알림] 알림을 켠 기기가 없어요')
+        return
+    body = n.get('text') if C(cfg, 'notify_preview') else '새 메시지가 왔어요'
+    if n.get('kind') == 'ping':
+        body = n.get('text')
+    data = json.dumps({'title': C(cfg, 'ai_name'), 'body': clip(body, 120), 'tag': 'talk-' + n.get('kind', 'msg')}, ensure_ascii=False).encode()
+    for i, sub in enumerate(subs):
+        try:
+            req = urllib.request.Request(sub['endpoint'], data=push_encrypt(data, sub['keys']['p256dh'], sub['keys']['auth']), method='POST', headers={
+                'Content-Type': 'application/octet-stream', 'Content-Encoding': 'aes128gcm', 'TTL': '43200', 'Urgency': 'high',
+                'Authorization': vapid_header(sub['endpoint'], priv)})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                print(f'[알림] 기기 {i + 1}: {r.status}')
+        except urllib.error.HTTPError as e:
+            print(f'[알림] 기기 {i + 1}: HTTP {e.code}' + (' (만료됨 — 그 기기에서 알림을 다시 켜 주세요)' if e.code in (404, 410) else ''))
+        except Exception as e:
+            print(f'[알림] 기기 {i + 1}: {type(e).__name__}')
+
+
 # ---------------------------------------------------------------- 결과 덧붙이기
 def archive(chat):
     month = now().strftime('%Y-%m')
@@ -580,6 +770,10 @@ def apply(store, patch):
         reps = store['letters'][rp['date']].setdefault('replies', [])
         if rp['item']['id'] not in {x.get('id') for x in reps}:
             reps.append(rp['item'])
+    for x in patch.get('reactions') or []:
+        r = next((r for r in store['chat'] if r.get('id') == x['id']), None)
+        if r is not None:
+            r.setdefault('react', {})['ai'] = x['emoji']
     if patch.get('memory'):
         old = store.get('memory') or {}
         if old.get('summary'):
@@ -598,7 +792,7 @@ def apply(store, patch):
 def main():
     global TZ
     ap = argparse.ArgumentParser()
-    ap.add_argument('mode', choices=['chat', 'letter', 'reply', 'memory', 'apply'])
+    ap.add_argument('mode', choices=['chat', 'letter', 'reply', 'memory', 'nudge', 'ping', 'apply', 'notify'])
     ap.add_argument('patch', nargs='?')
     ap.add_argument('--date', default='')
     ap.add_argument('--force', action='store_true')
@@ -609,12 +803,22 @@ def main():
         TZ = ZoneInfo(C(cfg, 'timezone'))
     except Exception:
         pass
+    if a.mode == 'notify':
+        try:
+            with open(a.patch, encoding='utf-8') as f:
+                notify(json.load(f), cfg)
+        except (OSError, TypeError):
+            print('보낼 알림이 없어요.')
+        return
     if a.mode == 'apply':
         try:
             with open(a.patch, encoding='utf-8') as f:
                 patch = json.load(f)
         except (OSError, TypeError):
             print('덧붙일 결과가 없어요.')
+            return
+        if not set(patch) - {'notify'}:          # 알림 시험처럼 저장할 게 없으면 그대로
+            print('저장할 것 없음')
             return
         write(STORE, apply(load_store(), patch))
         print('저장했어요.')
@@ -624,6 +828,10 @@ def main():
     store = load_store()
     if a.mode == 'chat':
         patch = make_chat(store, cfg)
+    elif a.mode == 'nudge':
+        patch = make_nudge(store, cfg, force=a.force)
+    elif a.mode == 'ping':
+        patch = {'notify': {'kind': 'ping', 'text': '알림 시험이에요 🔔 잘 보이면 성공!'}}
     elif a.mode == 'letter':
         patch = make_letter(store, cfg, a.date or letter_day(), a.force)
     elif a.mode == 'reply':

@@ -8,35 +8,40 @@
 #   GEMINI_API_KEY      : Google AI Studio 에서 받은 키 (Vertex 가 안 될 때 다음으로)
 #   GEMINI_API_KEY_2~_4 : (있으면) 한도 찼을 때 차례로 쓰는 서브 키
 #   VAULT_KEY           : 사이트 설정 화면에서 만든 열쇠 (데이터 암호화)
+#   VAPID_PRIVATE_KEY   : (폰 알림) 사이트 설정 → 알림 켜기 에서 만든 알림 열쇠
 name: ai
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'chat = 답장 · letter = 오늘 편지 · reply = 편지 답글 · memory = 기억 다시 정리'
+        description: 'chat = 답장 · letter = 오늘 편지 · reply = 편지 답글 · memory = 기억 다시 정리 · nudge = 먼저 연락 · ping = 알림 시험'
         required: true
         default: chat
         type: choice
-        options: [chat, letter, reply, memory]
+        options: [chat, letter, reply, memory, nudge, ping]
       date:
         description: '편지 날짜 YYYY-MM-DD (비우면 오늘)'
         required: false
         default: ''
         type: string
       force:
-        description: '이미 있는 편지도 다시 쓰기'
+        description: '이미 있는 편지도 다시 쓰기 (nudge 면 때가 아니어도 지금 보내기)'
         required: false
         default: false
         type: boolean
+
+  # 30분마다: 캐릭터가 먼저 연락할 때가 됐는지 확인 (때가 아니면 몇 초 만에 끝남)
+  schedule:
+    - cron: '17,47 * * * *'
 
 permissions:
   contents: write
   id-token: write     # Vertex AI 에 키 없이 로그인할 때 GitHub 가 "이 저장소"임을 증명하는 데 씀
 
-# 한 번에 하나씩 (메시지 여러 번 보내도 차례로)
+# 한 번에 하나씩 (메시지 여러 번 보내도 차례로). 30분마다 도는 선톡 확인은 따로 줄 서서 답장을 밀어내지 않게
 concurrency:
-  group: ai
+  group: ${{ github.event_name == 'schedule' && 'ai-nudge' || 'ai' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,9 +57,10 @@ jobs:
       GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
       GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
       VAULT_KEY: ${{ secrets.VAULT_KEY }}
+      VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
       GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
       GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-      MODE: ${{ inputs.mode }}
+      MODE: ${{ inputs.mode || 'nudge' }}
       DAY: ${{ inputs.date }}
       FORCE: ${{ inputs.force }}
     steps:
@@ -102,3 +108,9 @@ jobs:
             sleep $((i * 3))
           done
           exit 1
+
+      - name: 알림
+        continue-on-error: true
+        run: |
+          [ -f "$RUNNER_TEMP/patch.json" ] || exit 0
+          python .github/scripts/ai.py notify "$RUNNER_TEMP/patch.json"

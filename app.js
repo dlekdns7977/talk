@@ -8,7 +8,8 @@
     'use strict';
 
     // ---------------------------------------------------------------- 상수
-    var CHAT = 'data/chat.json', CONFIG = 'data/config.json', THEME = 'data/theme.json';
+    var CHAT = 'data/chat.json', CONFIG = 'data/config.json', THEME = 'data/theme.json', PUSH = 'data/push.json';
+    var EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '😡'];
     var FB = function () { return { chat: [], letters: {}, memory: { summary: '', upto: '' } }; };
     var OOC_RE = /\*\s*OOC\s*[:：][\s\S]*?\*/gi;
     var PHOTO_RE = /^\(\s*사진\s*[:：]\s*([^()]+?)\s*\)$/;
@@ -126,11 +127,15 @@
     }
     function ask(text, ok, danger) { return modal({ text: text, ok: ok || '확인', danger: danger }); }
 
-    // items: [{ label, fn, danger }]
-    function sheet(items) {
+    // items: [{ label, fn, danger }] · emo: { cur, pick(emoji) } 이면 맨 위에 이모지 반응 줄
+    function sheet(items, emo) {
         var el = $('#sheet');
         if (!el.hidden) return;
-        el.innerHTML = '<div class="sheet-box">' + items.map(function (it, i) {
+        var row = emo ? '<div class="emoji-row">' + EMOJIS.map(function (e) {
+            return '<button type="button" data-e="' + e + '" class="' + (emo.cur === e ? 'on' : '') + '">' + e + '</button>';
+        }).join('') + '<button type="button" data-e="+" class="more' + (emo.cur && EMOJIS.indexOf(emo.cur) < 0 ? ' on' : '') + '" aria-label="다른 이모지">' +
+            (emo.cur && EMOJIS.indexOf(emo.cur) < 0 ? esc(emo.cur) : '＋') + '</button></div>' : '';
+        el.innerHTML = '<div class="sheet-box">' + row + items.map(function (it, i) {
             return '<button type="button" data-i="' + i + '" class="' + (it.danger ? 'danger' : '') + '">' + esc(it.label) + '</button>';
         }).join('') + '<button type="button" data-i="x" class="cancel">취소</button></div>';
         el.hidden = false;
@@ -138,6 +143,7 @@
             var b = e.target.closest('button');
             if (!b && e.target !== el) return;
             el.hidden = true; el.onclick = null;
+            if (b && b.dataset.e) { emo.pick(b.dataset.e); return; }
             if (b && b.dataset.i !== 'x') items[+b.dataset.i].fn();
         };
     }
@@ -217,6 +223,8 @@
         fillSettings();
         render('bottom');
         loadAvatar();
+        renderNotify();
+        refreshPush();
         if (!S.cfgExists && $('#setup').hidden) {
             show('settings');
             toast('먼저 프로필·프롬프트·모델을 저장해 주세요', 3500);
@@ -360,7 +368,8 @@
         } else {
             body = '<div class="bubble">' + linkify(shown || '…') + '</div>';
         }
-        var meta = '<div class="meta">' + (r.fav ? '<span class="fav">♥</span>' : '') +
+        var rc = r.react || {}, pill = (rc.ai || '') + (rc.me || '');
+        var meta = '<div class="meta">' + (pill ? '<span class="reacts" title="반응">' + esc(pill) + '</span>' : '') + (r.fav ? '<span class="fav">♥</span>' : '') +
             (o.retry ? '<button type="button" class="retry" data-retry aria-label="다시 요청">↻</button>' : '') +
             (o.showTime ? '<span class="time">' + timeLabel(r.at) + '</span>' : '') + '</div>';
         return '<div class="row ' + (o.me ? 'me' : 'ai') + (o.first ? ' first' : '') + (o.local ? ' sending' : '') + '" data-id="' + esc(r.id) + '">' +
@@ -522,7 +531,25 @@
             { label: '수정', fn: function () { editMsg(id); } },
             { label: '복사', fn: function () { copy(stripOOC(r.text) || r.text || ''); } },
             { label: '삭제', danger: true, fn: function () { delMsg(id); } }
-        ]);
+        ], { cur: (r.react || {}).me, pick: function (e) { e === '+' ? customReact(id) : setReact(id, e); } });
+    }
+    function isEmoji(e) { return !!e && Array.from(e).length <= 8 && !/[\p{L}\p{N}\s]/u.test(e); }
+    function setReact(id, e) {
+        mutateChat(function (d) {
+            var x = d.chat.find(function (q) { return q.id === id; });
+            if (!x) return;
+            x.react = x.react || {};
+            if (x.react.me === e || !e) delete x.react.me; else x.react.me = e;
+            if (!x.react.me && !x.react.ai) delete x.react;
+        }, '반응');
+    }
+    async function customReact(id) {
+        var v = await modal({ title: '다른 이모지로 반응', text: '이모지 하나를 넣어 주세요. 키보드의 이모지 버튼을 쓰면 편해요.', input: '', ok: '달기' });
+        if (v === null) return;
+        v = v.trim();
+        if (!v) return;
+        if (!isEmoji(v)) { toast('이모지만 넣을 수 있어요', 2500); return; }
+        setReact(id, v);
     }
     function setFav(id, v) {
         mutateChat(function (d) {
@@ -706,7 +733,12 @@
         ['history', '읽을 대화 (개)', '최근 N개', 30, 5, 500, true],
         ['history_days', '읽을 대화 (일)', '최근 N일 안', 3, 0.5, 90, false]
     ];
-    function numDef(k) { for (var i = 0; i < NUMS.length; i++) if (NUMS[i][0] === k) return NUMS[i]; return null; }
+    var NUMS2 = [
+        ['nudge_min_hours', '최소 간격 (시간)', '마지막 대화 뒤 적어도', 2, 0.5, 48, false],
+        ['nudge_max_hours', '최대 간격 (시간)', '마지막 대화 뒤 늦어도', 7, 0.5, 72, false],
+        ['nudge_max_unanswered', '답 없을 때 연속 최대', '내가 답 안 하면 이만큼만 보내고 쉬어요', 3, 1, 20, true]
+    ];
+    function numDef(k) { var all = NUMS.concat(NUMS2); for (var i = 0; i < all.length; i++) if (all[i][0] === k) return all[i]; return null; }
 
     function F(k, type, label, desc, o) {
         o = o || {};
@@ -747,6 +779,27 @@
             '<p class="small">생각 단계가 높을수록 깊지만 느리고 무료 한도를 빨리 써요.</p>' +
             F('one_sentence', 'bool', '한 문장씩 끊기', '말풍선 하나에 한 문장씩') +
             '<div class="grid2">' + NUMS.map(function (n) { return F(n[0], 'num', n[1], n[2], { ph: String(n[3]) }); }).join('') + '</div></div>';
+
+        h += '<div class="card" id="sec-nudge"><h2>먼저 연락 (선톡)</h2><p class="desc">마지막 대화 뒤 최소~최대 간격 사이 아무 때나, 캐릭터가 먼저 메시지를 보내요. ' +
+            'GitHub가 30분마다 확인해서 조금 늦어질 수 있어요.</p>' +
+            F('nudge', 'bool', '먼저 연락하기', '') +
+            '<div class="grid2">' + NUMS2.map(function (n) { return F(n[0], 'num', n[1], n[2], { ph: String(n[3]) }); }).join('') + '</div>' +
+            F('nudge_quiet', 'text', '조용한 시간', '이 시간엔 먼저 연락하지 않아요. 예: 01:00-08:00 (비우면 언제든)', { ph: '예: 01:00-08:00' }) +
+            F('prompt.nudge', 'area', '선톡 쓰는 법', '먼저 연락할 때 쓰는 방식. 비우면 회색 글이 쓰여요.',
+                { ph: '지금 시각과 요즘 일에 어울리게, 먼저 연락하는 짧은 말풍선 1~3개. 근황을 묻거나 하던 이야기를 잇거나 생각나서 보낸 것처럼 자연스럽게.', rows: 2, count: true }) +
+            '</div>';
+
+        h += '<div class="card" id="sec-notify"><h2>알림</h2><p class="desc">캐릭터가 먼저 연락하면 폰 위 상태창에 알림이 와요. 기기마다 켜야 해요. ' +
+            '알림 내용은 이 기기만 풀 수 있게 암호화돼서 가요. 아이폰은 홈 화면에 추가한 앱에서만 켤 수 있어요.</p>' +
+            '<p class="small" id="nt-state"></p>' +
+            '<div class="row-btns"><button type="button" class="btn sm primary" id="nt-on">이 기기에서 알림 켜기</button>' +
+            '<button type="button" class="btn sm" id="nt-off">이 기기 알림 끄기</button>' +
+            '<button type="button" class="btn sm" id="nt-test">시험 알림 보내기</button></div>' +
+            F('notify_preview', 'bool', '알림에 내용 보이기', '끄면 "새 메시지가 왔어요"만 떠요 (잠금 화면에서 남이 볼 수 있어서)') +
+            F('notify_replies', 'bool', '답장 알림도 받기', '내가 보낸 메시지에 답장이 와도 알림') +
+            '<details><summary>알림 열쇠</summary><p class="small">알림을 처음 켤 때 알림 열쇠를 만들어요. 열쇠는 GitHub Secret ' +
+            '<code>VAPID_PRIVATE_KEY</code>에만 넣어요. 잃어버렸으면 새로 만들고, 모든 기기에서 알림을 다시 켜요.</p>' +
+            '<div class="row-btns"><button type="button" class="btn sm" id="nt-newkey">알림 열쇠 새로 만들기</button></div></details></div>';
 
         h += '<div class="card" id="sec-memory"><h2>기억</h2><p class="desc">AI가 대화하면서 참고하는 짧은 기억이에요. 직접 고쳐도 돼요.</p>' +
             '<p class="small" id="mem-info"></p>' +
@@ -859,6 +912,7 @@
             ch[k] = v;
         });
         if (bad) { toast(bad, 3000); return; }
+        if (ch.nudge_quiet && !/^\s*\d{1,2}(:\d{2})?\s*[-~]\s*\d{1,2}(:\d{2})?\s*$/.test(ch.nudge_quiet)) { toast('조용한 시간은 01:00-08:00 처럼 넣어 주세요', 3000); return; }
         if (ch.timezone) { try { Intl.DateTimeFormat('en', { timeZone: ch.timezone }); } catch (e) { toast('시간대 이름이 틀렸어요 (예: Asia/Seoul)', 3000); return; } }
         var btn = $('#btn-save');
         btn.disabled = true; btn.textContent = '저장 중…';
@@ -982,6 +1036,102 @@
         }
     }
 
+    // ---------------------------------------------------------------- 폰 알림 (웹 푸시)
+    //   구독 정보는 data/push.json 에 암호화 저장 → GitHub Actions 가 VAULT_KEY 로 풀어서 알림을 보냄
+    function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+    function b64url(u8) { return Core.b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+    function deviceId() {
+        var id = lsGet('device_id');
+        if (!id) { id = uid('d'); lsSet('device_id', id); }
+        return id;
+    }
+    async function pushSub() {
+        if (!pushSupported()) return null;
+        var reg = await navigator.serviceWorker.getRegistration();
+        return reg ? reg.pushManager.getSubscription() : null;
+    }
+    async function renderNotify() {
+        var el = $('#nt-state');
+        if (!el) return;
+        if (!pushSupported()) { el.textContent = '이 브라우저는 알림을 지원하지 않아요. (아이폰은 홈 화면에 추가한 앱에서 열어 주세요)'; return; }
+        var sub = null; try { sub = await pushSub(); } catch (e) {}
+        el.textContent = Notification.permission === 'denied' ? '알림이 막혀 있어요. 브라우저 설정 → 사이트 권한에서 이 사이트 알림을 허용해 주세요.'
+            : sub ? '이 기기: 알림 켜짐 ✅' : '이 기기: 알림 꺼짐';
+    }
+    async function makeVapid() {
+        var kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+        var pub = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)));
+        var priv = (await crypto.subtle.exportKey('jwk', kp.privateKey)).d;
+        var ok = await modal({
+            title: '알림 열쇠를 GitHub에 넣어 주세요',
+            text: '아래 알림 열쇠를 저장소 Settings → Secrets and variables → Actions → New repository secret 에 이름 VAPID_PRIVATE_KEY 로 넣어 주세요.\n' +
+                '이 열쇠는 지금 한 번만 보여요.\n\n' + priv,
+            ok: '복사하고 계속', cancel: '취소'
+        });
+        if (!ok) return '';
+        copy(priv);
+        await Core.modifyJSON(CONFIG, {}, function (d) { d = d || {}; d.vapid_public = pub; return d; }, '설정');
+        S.cfg.vapid_public = pub;
+        return pub;
+    }
+    async function saveSub(sub) {
+        var j = sub.toJSON(), id = deviceId();
+        await Core.modifyJSON(PUSH, { subs: [] }, function (d) {
+            d = d || {}; d.subs = (d.subs || []).filter(function (x) { return x.endpoint !== j.endpoint && x.id !== id; });
+            d.subs.push({ id: id, endpoint: j.endpoint, keys: j.keys, ua: navigator.userAgent.slice(0, 120), at: stamp() });
+            return d;
+        }, '알림 기기');
+        lsSet('push_endpoint', j.endpoint);
+    }
+    async function enableNotify(newKey) {
+        if (!pushSupported()) { toast('이 브라우저는 알림을 지원하지 않아요. 아이폰은 홈 화면에 추가한 앱에서 켜 주세요', 4000); return; }
+        if (needConfig()) return;
+        var perm = await Notification.requestPermission();
+        if (perm !== 'granted') { toast('알림 권한을 허용해 주세요', 3000); renderNotify(); return; }
+        try {
+            var reg = await navigator.serviceWorker.register('sw.js');
+            await navigator.serviceWorker.ready;
+            var pub = S.cfg.vapid_public;
+            if (!pub || newKey) { pub = await makeVapid(); if (!pub) return; }
+            var sub = await reg.pushManager.getSubscription();
+            if (sub && (newKey || b64url(new Uint8Array(sub.options.applicationServerKey || new ArrayBuffer(0))) !== pub)) { await sub.unsubscribe(); sub = null; }
+            if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Core.unb64(pub) });
+            toast('알림을 켜는 중…', 60000);
+            await saveSub(sub);
+            toast('이 기기에서 알림을 켰어요. 시험 알림을 보내 보세요', 3000);
+        } catch (e) { toast('알림을 켜지 못했어요: ' + (e.message || e), 4000); }
+        renderNotify();
+    }
+    async function disableNotify() {
+        try {
+            var sub = await pushSub();
+            if (sub) await sub.unsubscribe();
+            var id = deviceId();
+            await Core.modifyJSON(PUSH, { subs: [] }, function (d) {
+                d = d || {}; d.subs = (d.subs || []).filter(function (x) { return x.id !== id; }); return d;
+            }, '알림 기기');
+            lsSet('push_endpoint', '');
+            toast('이 기기 알림을 껐어요');
+        } catch (e) { handleErr(e); }
+        renderNotify();
+    }
+    async function testNotify() {
+        if (needConfig()) return;
+        var btn = $('#nt-test'); btn.disabled = true; btn.textContent = '보내는 중…';
+        var res;
+        try { res = await Core.runAI('ping'); } catch (e) { handleErr(e); }
+        btn.disabled = false; btn.textContent = '시험 알림 보내기';
+        if (res === 'success') toast('시험 알림을 보냈어요. 안 오면 VAPID_PRIVATE_KEY Secret을 확인해 주세요', 4000);
+        else if (res) toast('보내지 못했어요. GitHub → Actions → ai 기록을 확인해 주세요', 4000);
+    }
+    async function refreshPush() {          // 열 때마다: 구독 주소가 바뀌었으면 다시 저장
+        if (!pushSupported() || Notification.permission !== 'granted') return;
+        try {
+            var sub = await pushSub();
+            if (sub && sub.endpoint !== lsGet('push_endpoint')) await saveSub(sub);
+        } catch (e) {}
+    }
+
     // ---------------------------------------------------------------- 비밀번호 잠금
     //   'lock_v1' = 비밀번호로 잠근 { 토큰, 열쇠 } (PBKDF2-SHA256 60만 번 → AES-256-GCM). 이 브라우저에만 있고 저장소엔 안 올라감
     //   로그인 유지 켜짐: 토큰·열쇠를 브라우저에 그대로 둬서 비밀번호 없이 열림 / 꺼짐: 메모리에만 (새로 열면 비밀번호)
@@ -1093,7 +1243,7 @@
         S.tab = tab;
         ['chat', 'letters', 'settings'].forEach(function (t) { $('#tab-' + t).hidden = t !== tab; });
         $$('.tabbar button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
-        if (tab === 'settings') { sizeSettings(); renderMemory(); renderDevice(); }
+        if (tab === 'settings') { sizeSettings(); renderMemory(); renderDevice(); renderNotify(); }
         if (tab === 'letters') renderLetters();
         if (tab === 'chat') { var a = $('#input'); autosize(a); }
         updateSavebar();
@@ -1237,6 +1387,10 @@
             if (id === 'pf-pick') $('#pf-file').click();
             else if (id === 'pf-clear') { S.newPhoto = ''; S.dirty.ai_photo = !!S.cfg.ai_photo; if (!S.dirty.ai_photo) delete S.dirty.ai_photo; paintProfilePhoto(); updateSavebar(); }
             else if (id === 'th-pick') $('#th-file').click();
+            else if (id === 'nt-on') enableNotify(false);
+            else if (id === 'nt-off') disableNotify();
+            else if (id === 'nt-test') testNotify();
+            else if (id === 'nt-newkey') ask('알림 열쇠를 새로 만들까요?\n다른 기기들도 알림을 다시 켜야 해요.', '새로 만들기').then(function (y) { if (y) enableNotify(true); });
             else if (id === 'th-reset') resetTheme();
             else if (id === 'mem-save') saveMemory();
             else if (id === 'mem-run') runMemory();
@@ -1311,6 +1465,11 @@
         $('#lk-forgot').addEventListener('click', async function () {
             if (!(await ask('비밀번호를 잊었으면 이 브라우저의 로그인 정보를 지우고 처음 설정부터 다시 해요.\nGitHub 토큰과 메모해 둔 열쇠가 필요해요. 대화는 그대로예요.', '처음부터 다시'))) return;
             wipeDevice(); setupShow();
+        });
+
+        // 알림이 오면 열려 있는 화면도 새로 읽기
+        if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (e) {
+            if (e.data && e.data.type === 'new' && !$('#app').hidden) reload(true);
         });
 
         // 창으로 돌아오면 다시 읽기
