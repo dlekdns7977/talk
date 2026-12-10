@@ -13,6 +13,8 @@ self.addEventListener('push', function (e) {
             badge: 'icon-192.png',
             tag: d.tag || 'talk',
             renotify: true,
+            requireInteraction: d.tag === 'talk-call',          // 전화는 누를 때까지 남아 있게
+            vibrate: d.tag === 'talk-call' ? [400, 200, 400, 200, 400, 200, 400] : [120],
             data: { url: './' }
         }),
         self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {

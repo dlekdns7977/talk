@@ -34,7 +34,8 @@
         dirty: {}, newPhoto: null, avatarURL: '',
         newKey: '',
         remember: false, lockKey: null, lockSalt: null, lockMode: 'unlock',
-        theme: null, themeSig: ''
+        theme: null, themeSig: '',
+        callOpen: null, callBusy: false, callAgain: false, callTimer: null, callSave: Promise.resolve(), callTick: null, callSeen: {}, callMissing: {}
     };
 
     // ---------------------------------------------------------------- 작은 도구
@@ -80,6 +81,7 @@
         if (!Array.isArray(d.chat)) d.chat = [];
         if (!d.letters || typeof d.letters !== 'object') d.letters = {};
         if (!d.memory || typeof d.memory !== 'object') d.memory = { summary: '', upto: '' };
+        if (!Array.isArray(d.calls)) d.calls = [];
         return d;
     }
     function debounce(fn, ms) { var t; return function () { clearTimeout(t); t = setTimeout(fn, ms); }; }
@@ -222,6 +224,7 @@
         updateHeader();
         fillSettings();
         render('bottom');
+        checkCalls();
         loadAvatar();
         renderNotify();
         refreshPush();
@@ -233,8 +236,9 @@
     async function reload(quiet) {
         try {
             var r = await Core.readJSON(CHAT, FB());
-            S.store = norm(r.data);
+            adopt(r.data);
             render();
+            checkCalls();
         } catch (e) { if (!quiet) handleErr(e); }
     }
     function messages() {
@@ -243,7 +247,7 @@
         return S.store.chat.concat(Object.keys(S.local).map(function (k) { return S.local[k]; }).filter(function (r) { return !ids[r.id]; }))
             .slice().sort(cmpAt);
     }
-    function render(scroll) { renderChat(scroll); renderLetters(); renderMemory(); }
+    function render(scroll) { renderChat(scroll); renderLetters(); renderMemory(); renderCall(); }
 
     // ---------------------------------------------------------------- 프사
     function initial() { var n = String(S.cfg.ai_name || 'AI').trim(); return Array.from(n)[0] || 'A'; }
@@ -358,7 +362,10 @@
     // ---------------------------------------------------------------- 채팅 그리기
     function rowHTML(r, o) {
         var shown = stripOOC(r.text), body, ph;
-        if (r.img) {
+        if (r.call) {
+            body = '<button type="button" class="call-rec' + (r.call.status === 'missed' ? ' missed' : '') + '" data-callview="' + esc(r.call.id) + '">' +
+                '<span class="ci">📞</span><span>' + esc(callLabel(r.call, true)) + '</span></button>';
+        } else if (r.img) {
             body = '<div class="photo' + (r.land ? ' land' : '') + '" data-img><img alt="" data-src="' + esc(r.img) + '"></div>' +
                 (shown ? '<div class="bubble">' + linkify(shown) + '</div>' : '');
         } else if (o.me && !shown) {
@@ -446,7 +453,7 @@
             if (!d.chat.some(function (x) { return x.id === m.id; })) d.chat.push(m);
             return d;
         }, '메시지').then(function (d) {
-            S.store = norm(d); delete S.local[m.id]; render(); return true;
+            adopt(d); delete S.local[m.id]; render(); return true;
         }).catch(function (e) {
             delete S.local[m.id]; render(); handleErr(e); return false;
         }).finally(function () { S.saves--; });
@@ -500,7 +507,7 @@
         var old = S.store.updated_at, res;
         try { res = await Core.runAI('chat'); } catch (e) { handleErr(e); res = 'error'; }
         if (res === 'success') {
-            try { S.store = norm(await Core.reloadUntilChanged(CHAT, FB(), old)); } catch (e) { handleErr(e); }
+            try { adopt(await Core.reloadUntilChanged(CHAT, FB(), old)); } catch (e) { handleErr(e); }
         } else {
             if (res !== 'error') toast(FAIL_MSG, 4000);
             S.failed = true;
@@ -513,19 +520,27 @@
     }
 
     // ---------------------------------------------------------------- 메시지 꾹 누르기
+    // 고치기: 화면에 먼저 반영하고 저장. 저장 결과가 늦게 와도 그 사이 다른 고치기는 다시 얹어서 화면이 되돌아가지 않게
+    var MUTS = [];
+    function adopt(d) {
+        S.store = norm(d);
+        MUTS.forEach(function (m) { try { m(S.store); } catch (e) {} });
+    }
     async function mutateChat(mut, msg) {
-        mut(S.store); render();
+        mut(S.store); MUTS.push(mut); render();
         try {
-            S.store = norm(await Core.modifyJSON(CHAT, FB(), function (d) { norm(d); mut(d); return d; }, msg));
-            render();
+            var d = await Core.modifyJSON(CHAT, FB(), function (d) { norm(d); mut(d); return d; }, msg);
+            MUTS.splice(MUTS.indexOf(mut), 1);
+            adopt(d); render();
             return true;
-        } catch (e) { handleErr(e); await reload(true); return false; }
+        } catch (e) { MUTS.splice(MUTS.indexOf(mut), 1); handleErr(e); await reload(true); return false; }
     }
     function findMsg(id) { var all = messages(); for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i]; return null; }
     function msgMenu(id) {
         var r = findMsg(id);
         if (!r) return;
         if (S.local[id]) { toast('아직 저장 중이에요'); return; }
+        if (r.call) { sheet([{ label: '통화 내용 보기', fn: function () { openCall(r.call.id); } }, { label: '기록 삭제', danger: true, fn: function () { delMsg(id); } }]); return; }
         sheet([
             { label: r.fav ? '♡ 하트 빼기' : '♥ 하트', fn: function () { setFav(id, !r.fav); } },
             { label: '수정', fn: function () { editMsg(id); } },
@@ -535,11 +550,12 @@
     }
     function isEmoji(e) { return !!e && Array.from(e).length <= 16 && !/[\p{L}\p{N}\s]/u.test(e); }
     function setReact(id, e) {
+        var cur = ((findMsg(id) || {}).react || {}).me, want = cur === e ? '' : e;    // 누른 순간 정해 둠 (다시 얹어도 같게)
         mutateChat(function (d) {
             var x = d.chat.find(function (q) { return q.id === id; });
             if (!x) return;
             x.react = x.react || {};
-            if (x.react.me === e || !e) delete x.react.me; else x.react.me = e;
+            if (want) x.react.me = want; else delete x.react.me;
             if (!x.react.me && !x.react.ai) delete x.react;
         }, '반응');
     }
@@ -613,7 +629,7 @@
         var old = S.store.updated_at, res;
         try { res = await Core.runAI(mode, inputs); } catch (e) { handleErr(e); res = 'error'; }
         if (res === 'success') {
-            try { S.store = norm(await Core.reloadUntilChanged(CHAT, FB(), old)); } catch (e) { handleErr(e); }
+            try { adopt(await Core.reloadUntilChanged(CHAT, FB(), old)); } catch (e) { handleErr(e); }
         } else {
             if (res !== 'error') toast('AI 실행이 실패했어요. GitHub → Actions → ai 기록을 확인해 주세요', 4000);
             await reload(true);
@@ -736,7 +752,9 @@
     var NUMS2 = [
         ['nudge_min_hours', '최소 간격 (시간)', '마지막 대화 뒤 적어도', 2, 0.5, 48, false],
         ['nudge_max_hours', '최대 간격 (시간)', '마지막 대화 뒤 늦어도', 7, 0.5, 72, false],
-        ['nudge_max_unanswered', '답 없을 때 연속 최대', '내가 답 안 하면 이만큼만 보내고 쉬어요', 3, 1, 20, true]
+        ['nudge_max_unanswered', '답 없을 때 연속 최대', '내가 답 안 하면 이만큼만 보내고 쉬어요', 3, 1, 20, true],
+        ['call_chance', '먼저 거는 전화 비율', '0~1. 0.2 = 먼저 연락 5번 중 1번은 전화', 0.2, 0, 1, false],
+        ['call_ring_minutes', '전화 울리는 시간 (분)', '이 안에 안 받으면 부재중', 10, 1, 120, false]
     ];
     function numDef(k) { var all = NUMS.concat(NUMS2); for (var i = 0; i < all.length; i++) if (all[i][0] === k) return all[i]; return null; }
 
@@ -783,10 +801,18 @@
         h += '<div class="card" id="sec-nudge"><h2>먼저 연락 (선톡)</h2><p class="desc">마지막 대화 뒤 최소~최대 간격 사이 아무 때나, 캐릭터가 먼저 메시지를 보내요. ' +
             'GitHub가 30분마다 확인해서 조금 늦어질 수 있어요.</p>' +
             F('nudge', 'bool', '먼저 연락하기', '') +
-            '<div class="grid2">' + NUMS2.map(function (n) { return F(n[0], 'num', n[1], n[2], { ph: String(n[3]) }); }).join('') + '</div>' +
+            '<div class="grid2">' + NUMS2.slice(0, 3).map(function (n) { return F(n[0], 'num', n[1], n[2], { ph: String(n[3]) }); }).join('') + '</div>' +
             F('nudge_quiet', 'text', '조용한 시간', '이 시간엔 먼저 연락하지 않아요. 예: 01:00-08:00 (비우면 언제든)', { ph: '예: 01:00-08:00' }) +
             F('prompt.nudge', 'area', '선톡 쓰는 법', '먼저 연락할 때 쓰는 방식. 비우면 회색 글이 쓰여요.',
                 { ph: '지금 시각과 요즘 일에 어울리게, 먼저 연락하는 짧은 말풍선 1~3개. 근황을 묻거나 하던 이야기를 잇거나 생각나서 보낸 것처럼 자연스럽게.', rows: 2, count: true }) +
+            '</div>';
+
+        h += '<div class="card" id="sec-calls"><h2>전화</h2><p class="desc">채팅 위 📞로 전화를 걸 수 있어요. 글자로 주고받는 통화예요. ' +
+            '"먼저 연락하기"가 켜져 있으면 캐릭터가 가끔 메시지 대신 전화를 걸어요.</p>' +
+            F('calls', 'bool', '캐릭터가 먼저 전화 걸기', '') +
+            '<div class="grid2">' + NUMS2.slice(3).map(function (n) { return F(n[0], 'num', n[1], n[2], { ph: String(n[3]) }); }).join('') + '</div>' +
+            F('prompt.call', 'area', '통화 말투', '전화할 때 말하는 방식. 비우면 회색 글이 쓰여요.',
+                { ph: '전화 통화야. 메신저가 아니라 말로 하는 대화라서 짧고 자연스러운 구어체로, 한 번에 1~3문장.', rows: 2, count: true }) +
             '</div>';
 
         h += '<div class="card" id="sec-notify"><h2>알림</h2><p class="desc">캐릭터가 먼저 연락하면 폰 위 상태창에 알림이 와요. 기기마다 켜야 해요. ' +
@@ -839,7 +865,9 @@
         for (var i = 0; i < ps.length - 1; i++) { if (!a[ps[i]] || typeof a[ps[i]] !== 'object') a[ps[i]] = {}; a = a[ps[i]]; }
         if (v === undefined) delete a[ps[ps.length - 1]]; else a[ps[ps.length - 1]] = v;
     }
-    function toInput(t, v) {
+    var BOOL_DEF = { calls: true };
+    function toInput(t, v, k) {
+        if (t === 'bool' && v == null && k in BOOL_DEF) v = BOOL_DEF[k];
         if (t === 'lines') return Array.isArray(v) ? v.join('\n') : (v || '');
         if (t === 'num') return v == null || v === '' ? '' : String(v);
         if (t === 'think') return ['off', 'low', 'medium', 'high'].indexOf(v) >= 0 ? v : 'high';
@@ -859,7 +887,7 @@
     }
     function fillSettings() {
         $$('#settings-body [data-k]').forEach(function (el) {
-            var v = toInput(el.dataset.t, getPath(S.cfg, el.dataset.k));
+            var v = toInput(el.dataset.t, getPath(S.cfg, el.dataset.k), el.dataset.k);
             el.value = v; el.dataset.init = v;
             el.closest('.f').classList.remove('dirty');
             countOf(el);
@@ -1034,6 +1062,202 @@
             Core.keyText(old);
             toast(e.code === 'badkey' ? '이 열쇠로는 열리지 않아요' : ((e && e.message) || '확인하지 못했어요'), 3000);
         }
+    }
+
+    // ---------------------------------------------------------------- 전화 (글자로 주고받는 통화 · 대답은 GitHub Actions 가 만듦)
+    function calls() { return S.store.calls || []; }
+    function findCall(id) { var a = calls(); for (var i = 0; i < a.length; i++) if (a[i].id === id) return a[i]; return null; }
+    function callSecs(c) {
+        if (!c || !c.started) return 0;
+        var end = c.ended ? new Date(c.ended) : new Date();
+        return Math.max(0, Math.round((end - new Date(c.started)) / 1000));
+    }
+    function fmtDur(x) {
+        x = Math.round(x || 0);
+        var h = Math.floor(x / 3600), m = Math.floor(x % 3600 / 60), sec = x % 60, p = function (n) { return String(n).padStart(2, '0'); };
+        return h ? h + ':' + p(m) + ':' + p(sec) : p(m) + ':' + p(sec);
+    }
+    function callLabel(k, inChat) {          // k: { status, dur } 또는 통화 자체
+        var st = k.status, d = k.dur != null ? k.dur : callSecs(k);
+        if (st === 'ended') return (inChat ? '음성통화 ' : '') + fmtDur(d);
+        if (st === 'missed') return '부재중 전화';
+        if (st === 'declined') return inChat ? '거절한 전화' : '거절';
+        if (st === 'canceled') return inChat ? '취소된 전화' : '취소';
+        if (st === 'active') return '통화 중';
+        return '연결 중';
+    }
+    function callRecord(c) {
+        var r = { id: 'k' + c.id, from: c.dir === 'in' ? 'ai' : 'me', text: '', at: c.ended || c.at, call: { id: c.id, status: c.status, dur: callSecs(c) } };
+        if (c.dir === 'in') r.nudge = true;
+        return r;
+    }
+    function addRecord(d, c) { if (!d.chat.some(function (x) { return x.id === 'k' + c.id; })) d.chat.push(callRecord(c)); }
+    function mutateCall(id, fn, msg) {
+        return mutateChat(function (d) {
+            var c = (d.calls || []).find(function (x) { return x.id === id; });
+            if (c) fn(c, d);
+        }, msg);
+    }
+
+    async function startCall() {
+        if (needConfig()) return;
+        var live = calls().find(function (c) { return c.status === 'active' || c.status === 'ringing'; });
+        if (live) { openCall(live.id); return; }
+        var c = { id: uid('c'), dir: 'out', status: 'ringing', at: stamp(), lines: [] };
+        S.callOpen = c.id;
+        S.callSave = mutateChat(function (d) { if (!d.calls.some(function (x) { return x.id === c.id; })) d.calls.push(c); }, '전화 걸기');
+        if (await S.callSave) runCallAI(); else closeCall();
+    }
+    async function runCallAI() {
+        clearTimeout(S.callTimer); S.callTimer = null;
+        if (S.callBusy) { S.callAgain = true; return; }
+        S.callBusy = true; renderCall();
+        try { await S.callSave; } catch (e) {}
+        var old = S.store.updated_at, res;
+        try { res = await Core.runAI('call'); } catch (e) { handleErr(e); res = 'error'; }
+        if (res === 'success') {
+            try { adopt(await Core.reloadUntilChanged(CHAT, FB(), old, 4)); } catch (e) { handleErr(e); }
+        } else {
+            if (res !== 'error') toast('대답을 못 받았어요. GitHub → Actions → ai 기록을 확인해 주세요', 4000);
+            await reload(true);
+        }
+        S.callBusy = false;
+        render();
+        if (S.callAgain) { S.callAgain = false; runCallAI(); }
+    }
+    function sendCallLine() {
+        var inp = $('#call-input'), c = findCall(S.callOpen);
+        if (!inp || !c || c.status !== 'active') return;
+        var text = inp.value.trim();
+        if (!text) return;
+        inp.value = ''; autosize(inp);
+        var line = { id: uid('l'), from: 'me', text: text, at: stamp() };
+        S.callSave = mutateCall(c.id, function (x) {
+            if (x.status !== 'active') return;
+            x.lines = x.lines || [];
+            if (!x.lines.some(function (l) { return l.id === line.id; })) x.lines.push(line);
+        }, '통화');
+        clearTimeout(S.callTimer);
+        S.callTimer = setTimeout(runCallAI, 2500);       // 이어서 더 말하면 한 번에 대답
+        renderCall(true);
+    }
+    async function hangUp() {
+        var c = findCall(S.callOpen);
+        if (!c) { closeCall(); return; }
+        clearTimeout(S.callTimer);
+        await mutateCall(c.id, function (x, d) {
+            if (x.status !== 'ringing' && x.status !== 'active') return;
+            x.status = x.status === 'ringing' ? (x.dir === 'out' ? 'canceled' : 'declined') : 'ended';
+            x.ended = stamp();
+            addRecord(d, x);
+        }, '전화 끊기');
+        var closing = S.callOpen;
+        setTimeout(function () { var k = findCall(closing); if (S.callOpen === closing && (!k || (k.status !== 'active' && k.status !== 'ringing'))) closeCall(); }, 1500);
+    }
+    async function acceptCall() {
+        var c = findCall(S.callOpen);
+        if (!c || c.status !== 'ringing') return;
+        var ok = await mutateCall(c.id, function (x) {
+            if (x.status !== 'ringing') return;
+            x.status = 'active'; x.started = stamp();
+            (x.lines || []).forEach(function (l) { if (l.from === 'ai' && l.at < x.started) l.at = x.started; });
+        }, '전화 받기');
+        var k = findCall(c.id);
+        if (ok && k && k.status === 'active' && !(k.lines || []).length) runCallAI();
+    }
+    function checkCalls() {                  // 열 때: 울리는 전화는 받기 화면, 시간 지난 전화는 부재중으로
+        var now = new Date();
+        calls().forEach(function (c) {
+            if (c.status === 'ringing' && c.dir === 'in' && c.expires && new Date(c.expires) < now && !S.callMissing[c.id]) {
+                S.callMissing[c.id] = 1;
+                mutateCall(c.id, function (x, d) {
+                    if (x.status !== 'ringing') return;
+                    x.status = 'missed'; x.ended = x.expires || stamp(); addRecord(d, x);
+                }, '부재중 전화');
+            }
+        });
+        var ring = calls().find(function (c) { return c.status === 'ringing' && c.dir === 'in' && (!c.expires || new Date(c.expires) >= now); });
+        if (ring && !S.callOpen && !S.callSeen[ring.id] && !$('#app').hidden) { S.callSeen[ring.id] = 1; openCall(ring.id); }
+    }
+    function openCall(id) { S.callOpen = id; renderCall(true); }
+    function closeCall() { S.callOpen = null; renderCall(); }
+
+    function callStateText(c) {
+        if (!c) return '';
+        if (c.status === 'ringing') return c.dir === 'out' ? '연결 중…' : '전화가 왔어요';
+        if (c.status === 'active') return fmtDur(callSecs(c));
+        if (c.status === 'ended') return '통화 종료 · ' + fmtDur(callSecs(c));
+        return callLabel(c);
+    }
+    function renderCall(toBottom) {
+        var el = $('#call');
+        if (!el) return;
+        var c = S.callOpen && findCall(S.callOpen);
+        if (!c) {
+            el.hidden = true; el.innerHTML = '';
+            clearInterval(S.callTick); S.callTick = null;
+            return;
+        }
+        var old = $('#call-input'), keep = old ? old.value : '', focus = old && document.activeElement === old;
+        var oldList = $('#call-lines'), stick = !oldList || toBottom || oldList.scrollHeight - oldList.scrollTop - oldList.clientHeight < 60;
+        var name = S.cfg.ai_name || 'AI';
+        var show = c.status === 'ringing' && c.dir === 'in' ? [] : (c.lines || []);
+        var lines = show.map(function (l) {
+            return '<div class="cl ' + (l.from === 'me' ? 'me' : 'ai') + '">' + esc(l.text) + '</div>';
+        }).join('');
+        var waiting = S.callBusy && (c.status === 'active' || (c.status === 'ringing' && c.dir === 'out'));
+        if (waiting && c.status === 'active') lines += '<div class="cl ai dots"><i></i><i></i><i></i></div>';
+        var foot;
+        if (c.status === 'ringing' && c.dir === 'in')
+            foot = '<div class="call-btns two"><button type="button" class="cbtn red" id="call-decline" aria-label="거절">' + PHONE_DOWN + '<span>거절</span></button>' +
+                '<button type="button" class="cbtn green" id="call-accept" aria-label="받기">' + PHONE_UP + '<span>받기</span></button></div>';
+        else if (c.status === 'active' || c.status === 'ringing')
+            foot = (c.status === 'active' ? '<div class="call-input-row"><textarea id="call-input" rows="1" placeholder="할 말 입력"></textarea>' +
+                '<button type="button" id="call-send" aria-label="보내기">↑</button></div>' : '') +
+                '<div class="call-btns"><button type="button" class="cbtn red" id="call-hang" aria-label="끊기">' + PHONE_DOWN + '</button></div>';
+        else
+            foot = '<div class="call-btns"><button type="button" class="btn wide" id="call-close">닫기</button></div>';
+        el.innerHTML = '<div class="call-box"><div class="call-head"><div class="avatar xl" data-avatar></div>' +
+            '<div class="call-name">' + esc(name) + '</div><div class="call-state" id="call-state">' + esc(callStateText(c)) + '</div></div>' +
+            '<div class="call-lines" id="call-lines">' + lines + '</div><div class="call-foot">' + foot + '</div></div>';
+        el.hidden = false;
+        paintAvatars(el);
+        var list = $('#call-lines');
+        if (stick) list.scrollTop = list.scrollHeight;
+        var ni = $('#call-input');
+        if (ni) { ni.value = keep; autosize(ni); if (focus) ni.focus(); }
+        clearInterval(S.callTick); S.callTick = null;
+        if (c.status === 'active') S.callTick = setInterval(function () {
+            var k = findCall(S.callOpen), st = $('#call-state');
+            if (k && st) st.textContent = callStateText(k);
+        }, 1000);
+    }
+    var PHONE_UP = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.6 3.5h2.6l1.4 4.1-2 1.4a11 11 0 0 0 6.4 6.4l1.4-2 4.1 1.4v2.6a2 2 0 0 1-2.2 2A16.8 16.8 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2z"/></svg>';
+    var PHONE_DOWN = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 9c-3.4 0-6.6 1-9.2 2.8-.6.4-.8 1.2-.4 1.8l1.6 2.3c.4.5 1.1.7 1.7.4l2.7-1.3c.5-.2.8-.7.7-1.3l-.2-1.7c1-.3 2-.4 3.1-.4s2.1.1 3.1.4l-.2 1.7c-.1.6.2 1.1.7 1.3l2.7 1.3c.6.3 1.3.1 1.7-.4l1.6-2.3c.4-.6.2-1.4-.4-1.8C18.6 10 15.4 9 12 9z"/></svg>';
+
+    // 연락처 · 통화 기록
+    function openContact() {
+        var name = S.cfg.ai_name || 'AI';
+        var list = calls().slice().sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+        var days = {}, order = [];
+        list.forEach(function (c) { var d = c.at.slice(0, 10); if (!days[d]) { days[d] = []; order.push(d); } days[d].push(c); });
+        var log = order.length ? order.map(function (d) {
+            var a = d.split('-').map(Number);
+            return '<div class="c-day">' + a[1] + '월 ' + a[2] + '일 (' + WEEK[new Date(a[0], a[1] - 1, a[2]).getDay()] + ')</div>' +
+                days[d].map(function (c) {
+                    var missed = c.status === 'missed', inc = c.dir === 'in';
+                    var sub = missed ? '부재중' : c.status === 'ended' ? (inc ? '수신' : '발신') + ' · ' + fmtDur(callSecs(c))
+                        : c.status === 'active' ? '통화 중' : c.status === 'ringing' ? (inc ? '전화 오는 중' : '거는 중') : callLabel(c);
+                    return '<button type="button" class="c-item' + (missed ? ' missed' : '') + '" data-callview="' + esc(c.id) + '">' +
+                        '<span class="c-arrow">' + (inc ? '↙' : '↗') + '</span><span class="c-main"><b>' + esc(name) + '</b><small>' + esc(sub) + '</small></span>' +
+                        '<span class="c-time">' + timeLabel(c.at) + '</span></button>';
+                }).join('');
+        }).join('') : '<p class="empty">아직 통화 기록이 없어요.</p>';
+        var body = panel('', '<div class="contact"><div class="avatar xl" data-avatar></div><div class="c-name">' + esc(name) + '</div>' +
+            '<div class="c-btns"><button type="button" data-act="call">' + PHONE_UP + '<span>전화</span></button>' +
+            '<button type="button" data-act="msg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M12 4c4.97 0 9 3.13 9 7s-4.03 7-9 7c-.9 0-1.77-.1-2.6-.3L5 19.5l1.2-3.4C4.2 14.8 3 13 3 11c0-3.87 4.03-7 9-7z"/></svg><span>메시지</span></button></div>' +
+            '<div class="c-title">통화 기록</div>' + log + '</div>');
+        paintAvatars(body);
     }
 
     // ---------------------------------------------------------------- 폰 알림 (웹 푸시)
@@ -1314,6 +1538,21 @@
 
         // 위 막대
         $('#btn-search').addEventListener('click', openSearch);
+        $('#btn-call').addEventListener('click', startCall);
+        $('#btn-contact').addEventListener('click', openContact);
+        $('#call').addEventListener('click', function (e) {
+            var b = e.target.closest('button');
+            if (!b) return;
+            if (b.id === 'call-hang' || b.id === 'call-decline') hangUp();
+            else if (b.id === 'call-accept') acceptCall();
+            else if (b.id === 'call-send') sendCallLine();
+            else if (b.id === 'call-close') closeCall();
+        });
+        $('#call').addEventListener('input', function (e) { if (e.target.id === 'call-input') autosize(e.target); });
+        $('#call').addEventListener('keydown', function (e) {
+            if (e.target.id === 'call-input' && e.key === 'Enter' && !e.shiftKey && !COARSE && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); sendCallLine(); }
+        });
+        $('#call').addEventListener('mousedown', function (e) { if (e.target.closest('#call-send')) e.preventDefault(); });
         $('#btn-favs').addEventListener('click', openFavs);
         $('#btn-reload').addEventListener('click', function () { toast('새로 고침'); reload(); });
 
@@ -1329,6 +1568,8 @@
                 return;
             }
             if (e.target.closest('[data-retry]')) { S.failed = false; renderChat(); trigger(); }
+            var cv = e.target.closest('[data-callview]');
+            if (cv) openCall(cv.dataset.callview);
         });
         list.addEventListener('scroll', function () {
             if (list.scrollTop < 60 && messages().length > S.limit) {
@@ -1352,6 +1593,10 @@
         // 패널 (검색·하트·보관함)
         $('#panel').addEventListener('click', function (e) {
             if (e.target.closest('[data-close]')) { closePanel(); return; }
+            var act = e.target.closest('[data-act]');
+            if (act) { closePanel(); if (act.dataset.act === 'call') startCall(); else show('chat'); return; }
+            var cv = e.target.closest('[data-callview]');
+            if (cv) { closePanel(); openCall(cv.dataset.callview); return; }
             var j = e.target.closest('[data-jump]');
             if (j) { var id = j.dataset.jump; closePanel(); jumpTo(id); return; }
             var m = e.target.closest('[data-month]');

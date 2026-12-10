@@ -15,11 +15,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'chat = 답장 · letter = 오늘 편지 · reply = 편지 답글 · memory = 기억 다시 정리 · nudge = 먼저 연락 · ping = 알림 시험'
+        description: 'chat = 답장 · letter = 오늘 편지 · reply = 편지 답글 · memory = 기억 다시 정리 · nudge = 먼저 연락 · ping = 알림 시험 · call = 통화 대답'
         required: true
         default: chat
         type: choice
-        options: [chat, letter, reply, memory, nudge, ping]
+        options: [chat, letter, reply, memory, nudge, ping, call]
       date:
         description: '편지 날짜 YYYY-MM-DD (비우면 오늘)'
         required: false

@@ -6,6 +6,7 @@
   python ai.py memory --out p.json                 # 기억 지금 바로 다시 정리
   python ai.py nudge  --out p.json                 # (30분마다) 때가 됐으면 캐릭터가 먼저 메시지
   python ai.py ping   --out p.json                 # 알림 시험
+  python ai.py call   --out p.json                 # 통화 중인 전화에 대답 (받기 · 한마디 · 끊기)
   python ai.py notify p.json                       # 저장 뒤, 결과에 알림이 있으면 폰으로 푸시 (VAPID_PRIVATE_KEY)
   python ai.py apply  p.json                       # 만든 결과를 최신 data/chat.json 에 덧붙임 (두 번 해도 같음)
 
@@ -148,6 +149,9 @@ DEFAULTS = {
     'nudge_max_unanswered': 3,
     'notify_preview': False,
     'notify_replies': False,
+    'calls': True,
+    'call_chance': 0.2,
+    'call_ring_minutes': 10,
 }
 
 
@@ -362,12 +366,13 @@ def load_store():
     s.setdefault('chat', [])
     s.setdefault('letters', {})
     s.setdefault('memory', {'summary': '', 'upto': ''})
+    s.setdefault('calls', [])
     OOC[:] = [m.strip() for r in s['chat'] if r.get('from') == 'me'
               for m in OOC_RE.findall(str(r.get('text') or '')) if m.strip()]
     view = []                       # AI 에게 보여 줄 땐 OOC 를 뺀 대화 (지시만 있던 메시지는 없는 걸로)
     for r in s['chat']:
         t = re.sub(r'[ \t]{2,}', ' ', OOC_RE.sub(' ', str(r.get('text') or ''))).strip()
-        if r.get('from') == 'me' and not t and not r.get('img'):
+        if r.get('from') == 'me' and not t and not r.get('img') and not r.get('call'):
             continue
         view.append(dict(r, text=t))
     s['view'] = view
@@ -394,10 +399,27 @@ def history(store, cfg, n=None, days=None):
 
     def line(r):
         t = f"[{r['at'][5:16].replace('T', ' ')}] {who(cfg, r)}: "
+        if r.get('call'):
+            return f"[{r['at'][5:16].replace('T', ' ')}] " + call_line(store, cfg, r['call'])
         if r.get('img'):
             return (t + f"(사진을 보냄{' — 아래 첨부' if r.get('_new') else ''}) {r.get('text') or ''}").rstrip() + react(r)
         return t + r['text'] + react(r)
     return '\n'.join(line(r) for r in rows)
+
+
+CALL_STATUS = {'ended': '통화함', 'missed': '부재중 (안 받음)', 'declined': '거절함', 'canceled': '걸었다가 취소함'}
+
+
+def call_line(store, cfg, k):
+    c = next((c for c in store.get('calls') or [] if c['id'] == k.get('id')), {})
+    a, u = C(cfg, 'ai_name'), C(cfg, 'user_name')
+    caller = fix_josa(f"{a}이(가) {u}에게" if c.get('dir') == 'in' else f"{u}이(가) {a}에게")
+    s = f"(전화: {caller} 건 전화 · {CALL_STATUS.get(k.get('status'), k.get('status'))}"
+    if k.get('dur'):
+        s += f" · {int(k['dur']) // 60}분 {int(k['dur']) % 60}초"
+    s += ')'
+    talk = [f"{a if l['from'] == 'ai' else u}: {l['text']}" for l in (c.get('lines') or []) if c.get('status') == 'ended'][-8:]
+    return s + (' 통화 내용 일부 — ' + ' / '.join(clip(x, 60) for x in talk) if talk else '')
 
 
 def memory(store):
@@ -501,7 +523,7 @@ def new_photos(store, pending):
 
 def make_chat(store, cfg):
     upto = store.get('answered_upto') or ''
-    pending = [r for r in store['view'] if r['from'] == 'me' and r['at'] > upto]
+    pending = [r for r in store['view'] if r['from'] == 'me' and r['at'] > upto and not r.get('call')]
     if not pending:
         print('답할 메시지가 없어요.')
         return None
@@ -593,7 +615,8 @@ def make_memory(store, cfg, extra_chat=(), letter=None, force=False):
         return None
     if not rows and not letter:
         return None
-    convo = '\n'.join(f"[{r['at'][5:16].replace('T', ' ')}] {who(cfg, r)}: {r.get('text') or '(사진)'}" for r in rows[-200:])
+    convo = '\n'.join(f"[{r['at'][5:16].replace('T', ' ')}] " + (call_line(store, cfg, r['call']) if r.get('call') else f"{who(cfg, r)}: {r.get('text') or '(사진)'}")
+                      for r in rows[-200:])
     lt = f"\n\n# 오늘 쓴 편지\n{letter[1]}" if letter else ''
     u, a = C(cfg, 'user_name'), C(cfg, 'ai_name')
     prompt = (fix_josa(f"아래는 기존 기억과 그 뒤로 나눈 대화야. {a}이(가) {u}와(과) 대화할 때 참고할 기억을 ") +
@@ -627,11 +650,19 @@ def make_nudge(store, cfg, force=False):
         print('먼저 연락하기가 꺼져 있어요.')
         return None
     t = now()
+    missed = [c['id'] for c in store['calls'] if c.get('status') == 'ringing' and c.get('dir') == 'in'
+              and c.get('expires') and datetime.fromisoformat(c['expires']) < t]
+    if missed:                                      # 안 받은 전화 → 부재중
+        print(f'부재중 전화 {len(missed)}통')
+        return {'missed': missed}
+    if any(c.get('status') in ('ringing', 'active') for c in store['calls']):
+        print('통화 중이거나 전화가 울리는 중이에요.')
+        return None
     view = store['view']
     if not view:
         print('아직 대화가 없어요.')
         return None
-    if any(r['from'] == 'me' and r['at'] > (store.get('answered_upto') or '') for r in view):
+    if any(r['from'] == 'me' and r['at'] > (store.get('answered_upto') or '') and not r.get('call') for r in view):
         print('답장 기다리는 메시지가 있어요.')
         return None
     last = max(r['at'] for r in view)
@@ -656,6 +687,8 @@ def make_nudge(store, cfg, force=False):
     if len({r['at'] for r in store['chat'] if r['from'] == 'ai' and r['at'][:10] == day}) >= int(C(cfg, 'max_chat_replies_per_day')):
         print('오늘 답장 한도를 넘었어요.')
         return None
+    if C(cfg, 'calls') and int.from_bytes(os.urandom(2), 'big') / 65535 < float(C(cfg, 'call_chance')):
+        return make_ring(store, cfg)
     u = C(cfg, 'user_name')
     gap = (t - datetime.fromisoformat(last_me or last)).total_seconds() / 3600
     prompt = (fix_josa(f"지금은 {date_label(day)} {t.strftime('%H:%M')}. {u}에게서 마지막 메시지가 온 지 약 {gap:.0f}시간 지났어. "
@@ -673,6 +706,88 @@ def make_nudge(store, cfg, force=False):
     at = stamp()
     chat = [{'id': new_id('a'), 'from': 'ai', 'text': b, 'at': at, 'model': model, 'nudge': True} for b in bubbles(cfg, text)]
     return {'chat': chat, 'notify': {'kind': 'nudge', 'text': chat[0]['text']}}
+
+
+# ---------------------------------------------------------------- 전화 (글자로 주고받는 통화)
+END_CALL = re.compile(r'^\s*\(\s*끊기\s*\)\s*$')
+CALL_STYLE = '전화 통화야. 메신저가 아니라 말로 하는 대화라서 짧고 자연스러운 구어체로, 한 번에 1~3문장.'
+
+
+def call_prompt(store, cfg, c, first=False):
+    t = now()
+    u, a = C(cfg, 'user_name'), C(cfg, 'ai_name')
+    who_called = f"{u}이(가) 너에게 전화를 걸었어" if c.get('dir') == 'out' else f"네가 {u}에게 전화를 걸었어"
+    mins = int((t - datetime.fromisoformat(c['started'])).total_seconds() // 60) if c.get('started') else 0
+    talk = '\n'.join(f"{a if l['from'] == 'ai' else u}: {l['text']}" for l in (c.get('lines') or [])[-40:]) or '(아직 없음)'
+    return (fix_josa(f"지금은 {date_label(t.strftime('%Y-%m-%d'))} {t.strftime('%H:%M')}. {who_called}. "
+                     + ("방금 전화가 연결됐어. 첫마디를 해.\n\n" if first else f"지금 통화 중이야 (통화 {mins}분째).\n\n")) +
+            f"# 기억 (지금까지 알게 된 것)\n{memory(store)}\n\n"
+            f"# 최근 메시지 대화 (참고)\n{history(store, cfg, n=12)}\n\n"
+            + ('' if first else fix_josa(f"# 통화 내용 (마지막이 방금 {u}이(가) 한 말)\n{talk}\n\n")) +
+            f"# 쓰는 법 (중요: 지금은 메신저가 아니라 전화 통화야)\n{names(cfg, P(cfg, 'call', CALL_STYLE))}\n"
+            "- 이모지, 사진, (괄호) 행동 묘사는 쓰지 마. 실제로 소리 내어 할 말만.\n"
+            "- 말 덩어리마다 줄을 바꿔. 최대 3줄.\n"
+            + ('' if first else fix_josa(f"- 통화를 끝낼 때가 되면(작별 인사를 했거나 {u}이(가) 끊자고 하면) 마지막 줄에 (끊기) 라고만 써.\n")))
+
+
+def call_say(store, cfg, c, first=False):
+    text, model = gemini(models(cfg, 'light'), system_prompt(cfg), call_prompt(store, cfg, c, first),
+                         temperature=float(C(cfg, 'temperature')), think_level='low')
+    end = any(END_CALL.match(l) for l in text.split('\n'))
+    text = '\n'.join(l for l in text.split('\n') if not END_CALL.match(l))
+    text = PHOTO.sub('', text)
+    text = re.sub(r'[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u2B50\u2764]', '', text)     # 통화엔 이모지 없이
+    at = stamp()
+    lines = [{'id': new_id('l'), 'from': 'ai', 'text': b, 'at': at, 'model': model}
+             for b in bubbles(dict(cfg, max_bubbles=3, one_sentence=False), text) if b != '…' or first]
+    return lines, end
+
+
+def make_call(store, cfg):
+    live = [c for c in store['calls'] if c.get('status') == 'active' or (c.get('status') == 'ringing' and c.get('dir') == 'out')]
+    if not live:
+        print('통화 중인 전화가 없어요.')
+        return None
+    c = max(live, key=lambda c: c['at'])
+    lines = c.get('lines') or []
+    if c['status'] == 'ringing':                        # 내가 건 전화 → 받기
+        said, end = call_say(store, cfg, c, first=True)
+        return {'call': {'id': c['id'], 'answer': True, 'lines': said, 'end': False}}
+    if not lines:                                       # 걸려 온 전화를 받았는데 첫마디가 없으면
+        said, end = call_say(store, cfg, c, first=True)
+        return {'call': {'id': c['id'], 'lines': said, 'end': False}}
+    upto = c.get('answered_upto') or ''
+    pending = [l for l in lines if l['from'] == 'me' and l['at'] > upto]
+    if not pending:
+        print('대답할 말이 없어요.')
+        return None
+    said, end = call_say(store, cfg, c)
+    return {'call': {'id': c['id'], 'lines': said, 'answered_upto': max(l['at'] for l in pending), 'end': end}}
+
+
+def make_ring(store, cfg):
+    """캐릭터가 먼저 거는 전화: 울리게 하고, 받았을 때 할 첫마디는 미리 만들어 둠"""
+    t = now()
+    c = {'id': new_id('c'), 'dir': 'in', 'status': 'ringing', 'at': stamp(t),
+         'expires': stamp(t + timedelta(minutes=float(C(cfg, 'call_ring_minutes')))), 'lines': []}
+    said, _ = call_say(store, cfg, c, first=True)
+    c['lines'] = said
+    return {'call_new': c, 'notify': {'kind': 'call', 'text': '📞 전화가 왔어요'}}
+
+
+def call_secs(c):
+    if not c.get('started') or not c.get('ended'):
+        return 0
+    return max(0, int((datetime.fromisoformat(c['ended']) - datetime.fromisoformat(c['started'])).total_seconds()))
+
+
+def call_record(store, c):
+    rid = 'k' + c['id']
+    if any(r.get('id') == rid for r in store['chat']):
+        return
+    store['chat'].append({'id': rid, 'from': 'ai' if c.get('dir') == 'in' else 'me', 'text': '', 'at': c.get('ended') or c['at'],
+                          'call': {'id': c['id'], 'status': c['status'], 'dur': call_secs(c)},
+                          **({'nudge': True} if c.get('dir') == 'in' else {})})
 
 
 # ---------------------------------------------------------------- 폰 알림 (웹 푸시: RFC 8291 aes128gcm + VAPID) — 내용은 폰만 풀 수 있게 암호화
@@ -724,7 +839,7 @@ def notify(patch, cfg):
         print('[알림] 알림을 켠 기기가 없어요')
         return
     body = n.get('text') if C(cfg, 'notify_preview') else '새 메시지가 왔어요'
-    if n.get('kind') == 'ping':
+    if n.get('kind') in ('ping', 'call'):
         body = n.get('text')
     data = json.dumps({'title': C(cfg, 'ai_name'), 'body': clip(body, 120), 'tag': 'talk-' + n.get('kind', 'msg')}, ensure_ascii=False).encode()
     for i, sub in enumerate(subs):
@@ -776,6 +891,29 @@ def apply(store, patch):
         reps = store['letters'][rp['date']].setdefault('replies', [])
         if rp['item']['id'] not in {x.get('id') for x in reps}:
             reps.append(rp['item'])
+    calls = store.setdefault('calls', [])
+    nc = patch.get('call_new')
+    if nc and not any(c['id'] == nc['id'] for c in calls) and not any(c.get('status') in ('ringing', 'active') for c in calls):
+        calls.append(nc)
+    cp = patch.get('call')
+    c = next((c for c in calls if c['id'] == cp['id']), None) if cp else None
+    if c and c.get('status') in ('ringing', 'active'):
+        if cp.get('answer') and c['status'] == 'ringing' and c.get('dir') == 'out':
+            c['status'] = 'active'
+            c['started'] = (cp.get('lines') or [{}])[0].get('at') or stamp()
+        if c['status'] == 'active':
+            have = {l.get('id') for l in c.setdefault('lines', [])}
+            c['lines'] += [l for l in cp.get('lines') or [] if l['id'] not in have]
+            if cp.get('answered_upto') and cp['answered_upto'] > (c.get('answered_upto') or ''):
+                c['answered_upto'] = cp['answered_upto']
+            if cp.get('end'):
+                c['status'], c['ended'] = 'ended', stamp()
+                call_record(store, c)
+    for cid in patch.get('missed') or []:
+        c = next((c for c in calls if c['id'] == cid), None)
+        if c and c.get('status') == 'ringing':
+            c['status'], c['ended'] = 'missed', c.get('expires') or stamp()
+            call_record(store, c)
     for x in patch.get('reactions') or []:
         r = next((r for r in store['chat'] if r.get('id') == x['id']), None)
         if r is not None:
@@ -789,6 +927,7 @@ def apply(store, patch):
             store['memory_log'] = log[-40:]
         store['memory'] = patch['memory']
     archive(store['chat'])                       # 지난달까지 대화는 월별 기록으로 (지워지기 전에)
+    store['calls'] = [c for c in calls if c['at'][:10] >= (now() - timedelta(days=KEEP_DAYS)).strftime('%Y-%m-%d')]
     cut = (now() - timedelta(days=KEEP_DAYS)).strftime('%Y-%m-%d')
     store['chat'] = sorted((r for r in store['chat'] if r['at'][:10] >= cut), key=lambda r: r['at'])
     store['updated_at'] = stamp()
@@ -798,7 +937,7 @@ def apply(store, patch):
 def main():
     global TZ
     ap = argparse.ArgumentParser()
-    ap.add_argument('mode', choices=['chat', 'letter', 'reply', 'memory', 'nudge', 'ping', 'apply', 'notify'])
+    ap.add_argument('mode', choices=['chat', 'letter', 'reply', 'memory', 'nudge', 'ping', 'call', 'apply', 'notify'])
     ap.add_argument('patch', nargs='?')
     ap.add_argument('--date', default='')
     ap.add_argument('--force', action='store_true')
@@ -836,6 +975,8 @@ def main():
         patch = make_chat(store, cfg)
     elif a.mode == 'nudge':
         patch = make_nudge(store, cfg, force=a.force)
+    elif a.mode == 'call':
+        patch = make_call(store, cfg)
     elif a.mode == 'ping':
         patch = {'notify': {'kind': 'ping', 'text': '알림 시험이에요 🔔 잘 보이면 성공!'}}
     elif a.mode == 'letter':
