@@ -255,6 +255,27 @@
         S.avatarURL = '';
         if (S.cfg.ai_photo) { try { S.avatarURL = await Core.imageURL(S.cfg.ai_photo); } catch (e) {} }
         paintAvatars();
+        cacheNotifyIcon();
+    }
+    // 알림에 띄울 캐릭터 프사: 앱을 열 때 이 기기에만 작은 사본을 만들어 둠 (sw.js 가 꺼내 씀. 저장소엔 안 올라감)
+    var NOTIFY_CACHE = 'talk-notify', NOTIFY_ICON = 'notify-avatar';
+    async function cacheNotifyIcon() {
+        if (!('caches' in window) || !('Notification' in window) || Notification.permission !== 'granted') return;
+        var src = S.avatarURL || themeAvatar();
+        try {
+            var cache = await caches.open(NOTIFY_CACHE);
+            if (!src) { await cache.delete(NOTIFY_ICON); return; }
+            var img = new Image();
+            img.src = src;
+            await img.decode();
+            var n = 192, c = document.createElement('canvas'); c.width = c.height = n;
+            var g = c.getContext('2d');
+            g.beginPath(); g.arc(n / 2, n / 2, n / 2, 0, Math.PI * 2); g.clip();
+            g.fillStyle = (S.theme && S.theme.colors && S.theme.colors.avatarBg) || '#9fb3c8'; g.fillRect(0, 0, n, n);
+            var sc = Math.max(n / img.naturalWidth, n / img.naturalHeight), w = img.naturalWidth * sc, h = img.naturalHeight * sc;
+            g.drawImage(img, (n - w) / 2, (n - h) / 2, w, h);
+            await cache.put(NOTIFY_ICON, new Response(c.toDataURL('image/png'), { headers: { 'Content-Type': 'text/plain' } }));
+        } catch (e) {}
     }
     function themeAvatar() { return (S.theme && S.theme.images && S.theme.images.avatar) || ''; }
     function paintAvatars(root) {
@@ -327,7 +348,7 @@
             if (ic && ic[0]) b.innerHTML = '<img class="ti off" alt="" src="' + ic[0] + '"><img class="ti on" alt="" src="' + (ic[1] || ic[0]) + '"><span>' + esc(label) + '</span>';
         });
         setThemeColor(c.status || c.header);
-        paintAvatars(); paintProfilePhoto();
+        paintAvatars(); paintProfilePhoto(); cacheNotifyIcon();
     }
     function renderThemeInfo() {
         var el = $('#th-name');
@@ -1322,6 +1343,7 @@
             if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Core.unb64(pub) });
             toast('알림을 켜는 중…', 60000);
             await saveSub(sub);
+            cacheNotifyIcon();
             toast('이 기기에서 알림을 켰어요. 시험 알림을 보내 보세요', 3000);
         } catch (e) { toast('알림을 켜지 못했어요: ' + (e.message || e), 4000); }
         renderNotify();
@@ -1413,6 +1435,7 @@
         Core.memoryOnly(false);
         Core.token(''); Core.keyText('');
         ['theme_cache', LOCK].forEach(function (k) { lsSet(k, ''); });
+        try { if ('caches' in window) caches.delete(NOTIFY_CACHE); } catch (e) {}
         Core.memoryOnly(true);
         S.remember = false; S.lockKey = null; S.lockSalt = null;
     }
