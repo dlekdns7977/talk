@@ -448,11 +448,11 @@ def bubbles(cfg, text):
 
 
 # ---------------------------------------------------------------- 이모지 반응
-REACT = re.compile(r'^\s*\(\s*반응\s*(\d*)\s*[:：]\s*([^()\n]{1,12}?)\s*\)\s*$')
+REACT = re.compile(r'^\s*\(\s*반응\s*(\d*)\s*[:：]\s*([^()\n]{1,24}?)\s*\)\s*$')
 
 
 def is_emoji(e):
-    return bool(e) and len(e) <= 8 and not re.search(r'[\w가-힣ㄱ-ㅎㅏ-ㅣ\s]', e)
+    return bool(e) and len(e) <= 16 and not re.search(r'[\w가-힣ㄱ-ㅎㅏ-ㅣ\s]', e)
 
 
 def pull_reactions(text, targets):
@@ -471,11 +471,16 @@ def pull_reactions(text, targets):
     return '\n'.join(keep), [{'id': k, 'emoji': v} for k, v in out.items()]
 
 
-def react_rule(cfg, targets):
+def react_rule(cfg, targets, recent=()):
     u = C(cfg, 'user_name')
     lines = '\n'.join(f"  {i + 1}) {clip(r.get('text') or '(사진)', 60)}" for i, r in enumerate(targets[-9:]))
+    used = ' '.join(dict.fromkeys(recent)) or '(없음)'
     return fix_josa(f"\n# 반응 달기 (선택)\n- {u}이(가) 방금 보낸 메시지에 이모지 하나로 반응을 달 수 있어. "
                     f"캐릭터 성격과 지금 기분에 맞을 때만, 매번 달 필요는 없어.\n"
+                    f"- 이모지는 정해진 게 없어. 유니코드 이모지라면 무엇이든 돼 "
+                    f"(예: 🥹 🫠 😤 🙄 🫶 🤭 🥺 😳 🤔 👀 💀 🔥 ✨ 🫡 😮‍💨 🙈 💢 🍜 ☔ 🎉 🌙 …). "
+                    f"그 메시지 내용, 지금 네 기분, 캐릭터 성격에 가장 딱 맞는 걸 골라. 흔한 ❤️ 😂 👍 만 쓰지 말고 다양하게.\n"
+                    f"- 최근에 네가 단 반응: {used} — 같은 걸 되풀이하지 마.\n"
                     f"- 달려면 답장 맨 앞 줄에 (반응: 이모지) 라고 써. 여러 개 중 고르려면 (반응 2: 이모지)처럼 번호를 써.\n"
                     f"- 방금 온 메시지:\n{lines}")
 
@@ -518,7 +523,8 @@ def make_chat(store, cfg):
     if imgs:
         prompt += fix_josa(f'\n- {u}이(가) 사진을 보냈어 (첨부). 사진을 직접 보고 그 내용에 맞게 반응해.')
     targets = pending[-9:]
-    prompt += react_rule(cfg, targets)
+    recent = [(r.get('react') or {}).get('ai') for r in sorted(store['chat'], key=lambda r: r['at']) if (r.get('react') or {}).get('ai')][-8:]
+    prompt += react_rule(cfg, targets, recent)
     text, model = gemini(models(cfg, 'light'), system_prompt(cfg), prompt, temperature=float(C(cfg, 'temperature')),
                          think_level=think(cfg, 'chat'), images=imgs)
     text, reacts = pull_reactions(text, targets)

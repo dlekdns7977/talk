@@ -533,7 +533,7 @@
             { label: '삭제', danger: true, fn: function () { delMsg(id); } }
         ], { cur: (r.react || {}).me, pick: function (e) { e === '+' ? customReact(id) : setReact(id, e); } });
     }
-    function isEmoji(e) { return !!e && Array.from(e).length <= 8 && !/[\p{L}\p{N}\s]/u.test(e); }
+    function isEmoji(e) { return !!e && Array.from(e).length <= 16 && !/[\p{L}\p{N}\s]/u.test(e); }
     function setReact(id, e) {
         mutateChat(function (d) {
             var x = d.chat.find(function (q) { return q.id === id; });
